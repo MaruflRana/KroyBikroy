@@ -1,0 +1,15 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - "bullmq@5.80.9"
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  "@scarf/scarf": false
+  esbuild: true
+  msgpackr-extract: true
+  prisma: true
+  sharp: true

@@ -1,0 +1,35 @@
+name: kroybikroy
+
+services:
+  postgres:
+    image: postgis/postgis:17-3.5-alpine
+    environment:
+      POSTGRES_DB: kroybikroy
+      POSTGRES_USER: kroybikroy
+      POSTGRES_PASSWORD: kroybikroy_dev
+    ports:
+      - "${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - kroybikroy_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kroybikroy -d kroybikroy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - kroybikroy_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  kroybikroy_postgres:
+  kroybikroy_redis:

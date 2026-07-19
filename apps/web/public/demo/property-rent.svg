@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" role="img" aria-label="Demonstration apartment illustration">
+  <rect width="640" height="420" fill="#e7f0ef"/><circle cx="530" cy="80" r="92" fill="#d8b879" opacity=".45"/>
+  <path d="M110 335V142l210-76 210 76v193" fill="#fff" stroke="#0c2d3a" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M190 335V185h260v150M250 185v150M375 185v150" fill="none" stroke="#0a7a66" stroke-width="11"/>
+  <rect x="85" y="335" width="470" height="16" rx="8" fill="#0c2d3a"/>
+</svg>

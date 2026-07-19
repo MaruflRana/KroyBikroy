@@ -1,0 +1,248 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AliasLocale {
+  EN
+  BN
+  BANGLISH
+}
+
+enum CategoryRiskTier {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum FilterType {
+  SELECT
+  RANGE
+  BOOLEAN
+}
+
+enum ListingMode {
+  BUY
+  RENT
+  SERVICE
+  JOB
+}
+
+enum ListingStatus {
+  DRAFT
+  SUBMITTED
+  IN_REVIEW
+  PUBLISHED
+  STALE
+  RESTRICTED
+  REJECTED
+  CLOSED
+  EXPIRED
+}
+
+enum LocationType {
+  COUNTRY
+  DIVISION
+  DISTRICT
+  CITY
+  UPAZILA
+  AREA
+}
+
+enum PricePeriod {
+  FIXED
+  HOUR
+  DAY
+  WEEK
+  MONTH
+  YEAR
+}
+
+enum SellerType {
+  INDIVIDUAL
+  AGENT
+  BUSINESS
+  DEALER
+  EMPLOYER
+}
+
+enum TestDataClass {
+  DEMONSTRATION
+}
+
+model Category {
+  id                String                  @id
+  slug              String                  @unique
+  parentId          String?
+  parent            Category?               @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children          Category[]              @relation("CategoryHierarchy")
+  active            Boolean                 @default(false)
+  effectiveAt       DateTime
+  retiredAt         DateTime?
+  activationVersion Int                     @default(1)
+  versions          CategoryVersion[]
+  aliases           CategoryAlias[]
+  listings          Listing[]
+  searchDocuments   ListingSearchDocument[]
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@index([parentId, active])
+}
+
+model CategoryVersion {
+  id                    String                     @id
+  categoryId            String
+  category              Category                   @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  version               Int
+  labelEn               String
+  labelBn               String
+  descriptionEn         String
+  descriptionBn         String
+  supportedModes        ListingMode[]
+  riskTier              CategoryRiskTier
+  publicAttributeSchema Json
+  active                Boolean                    @default(false)
+  effectiveAt           DateTime
+  filters               CategoryFilterDefinition[]
+  listings              Listing[]
+  searchDocuments       ListingSearchDocument[]
+  createdAt             DateTime                   @default(now())
+
+  @@unique([categoryId, version])
+  @@index([categoryId, active])
+}
+
+model CategoryAlias {
+  id              String      @id
+  categoryId      String
+  category        Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  alias           String
+  normalizedAlias String
+  locale          AliasLocale
+  active          Boolean     @default(true)
+  createdAt       DateTime    @default(now())
+
+  @@unique([normalizedAlias, locale])
+  @@index([categoryId, active])
+}
+
+model CategoryFilterDefinition {
+  id                String          @id
+  categoryVersionId String
+  categoryVersion   CategoryVersion @relation(fields: [categoryVersionId], references: [id], onDelete: Cascade)
+  fieldId           String
+  labelEn           String
+  labelBn           String
+  type              FilterType
+  allowedValues     Json?
+  active            Boolean         @default(true)
+  sortOrder         Int
+
+  @@unique([categoryVersionId, fieldId])
+  @@index([categoryVersionId, active, sortOrder])
+}
+
+model LocationNode {
+  id                String          @id
+  parentId          String?
+  parent            LocationNode?   @relation("LocationHierarchy", fields: [parentId], references: [id])
+  children          LocationNode[]  @relation("LocationHierarchy")
+  type              LocationType
+  canonicalNameEn   String
+  canonicalNameBn   String
+  slug              String          @unique
+  active            Boolean         @default(false)
+  effectiveAt       DateTime
+  retiredAt         DateTime?
+  activationVersion Int             @default(1)
+  aliases           LocationAlias[]
+  listings          Listing[]
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([parentId, active])
+  @@index([type, active])
+}
+
+model LocationAlias {
+  id               String       @id
+  targetLocationId String
+  targetLocation   LocationNode @relation(fields: [targetLocationId], references: [id], onDelete: Cascade)
+  alias            String
+  normalizedAlias  String
+  locale           AliasLocale
+  sourceLabel      String
+  active           Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+
+  @@unique([normalizedAlias, locale])
+  @@index([targetLocationId, active])
+}
+
+model Listing {
+  id                String                 @id
+  slug              String                 @unique
+  version           Int                    @default(1)
+  titleEn           String
+  titleBn           String
+  descriptionEn     String
+  descriptionBn     String
+  categoryId        String
+  category          Category               @relation(fields: [categoryId], references: [id])
+  categoryVersionId String
+  categoryVersion   CategoryVersion        @relation(fields: [categoryVersionId], references: [id])
+  status            ListingStatus
+  priceAmountMinor  BigInt
+  currency          String                 @default("BDT")
+  pricePeriod       PricePeriod
+  publicLocationId  String
+  publicLocation    LocationNode           @relation(fields: [publicLocationId], references: [id])
+  publicLocationEn  String
+  publicLocationBn  String
+  publicAttributes  Json
+  sellerType        SellerType
+  freshnessAt       DateTime
+  publishedAt       DateTime?
+  expiresAt         DateTime?
+  imagePath         String
+  testDataClass     TestDataClass          @default(DEMONSTRATION)
+  searchDocument    ListingSearchDocument?
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  @@index([status, categoryId, publicLocationId])
+  @@index([publishedAt, expiresAt])
+}
+
+model ListingSearchDocument {
+  listingId            String          @id
+  listing              Listing         @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  listingVersion       Int
+  categoryId           String
+  category             Category        @relation(fields: [categoryId], references: [id])
+  categoryVersionId    String
+  categoryVersion      CategoryVersion @relation(fields: [categoryVersionId], references: [id])
+  canonicalLocationIds String[]
+  titleEn              String
+  titleBn              String
+  normalizedTerms      String[]
+  publicAttributes     Json
+  priceAmountMinor     BigInt
+  currency             String
+  pricePeriod          PricePeriod
+  sellerType           SellerType
+  freshnessAt          DateTime
+  publicationState     ListingStatus
+  activationVersion    Int
+  indexedAt            DateTime        @default(now())
+  testDataClass        TestDataClass   @default(DEMONSTRATION)
+
+  @@index([categoryId, publicationState])
+  @@index([freshnessAt])
+}

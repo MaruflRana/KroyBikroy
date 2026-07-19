@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" role="img" aria-label="Demonstration land plot illustration">
+  <rect width="640" height="420" fill="#e5eeea"/><path d="M0 290l205-96 174 57 261-111v280H0z" fill="#90bfa2"/>
+  <path d="M0 351l235-96 164 53 241-101" fill="none" stroke="#f7f3e7" stroke-width="48"/>
+  <path d="M154 278l188-71 154 49-192 75z" fill="#c9d99a" stroke="#0c2d3a" stroke-width="8" stroke-dasharray="16 10"/>
+  <path d="M304 331v-103" stroke="#0a7a66" stroke-width="9"/><path d="M304 230h86l-28 31 28 31h-86" fill="#fff" stroke="#0a7a66" stroke-width="7"/>
+</svg>

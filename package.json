@@ -1,0 +1,44 @@
+{
+  "name": "kroybikroy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=24.0.0 <25",
+    "pnpm": ">=11.9.0 <12"
+  },
+  "scripts": {
+    "predev": "pnpm --filter \"./packages/**\" build",
+    "dev": "pnpm --parallel --filter @kroybikroy/web --filter @kroybikroy/api --filter @kroybikroy/worker dev",
+    "build": "pnpm -r build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint . --max-warnings=0 && pnpm test:architecture",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run && pnpm test:architecture",
+    "test:watch": "vitest",
+    "test:architecture": "node scripts/check-architecture.mjs",
+    "test:e2e": "playwright test",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "prisma db seed",
+    "db:reset": "prisma migrate reset --force"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.61.1",
+    "@prisma/client": "6.19.1",
+    "@types/node": "26.1.1",
+    "dotenv": "17.4.2",
+    "eslint": "10.0.2",
+    "globals": "17.7.0",
+    "prettier": "3.9.5",
+    "prisma": "6.19.1",
+    "tsx": "4.23.1",
+    "typescript": "6.0.2",
+    "typescript-eslint": "8.64.0",
+    "vitest": "4.1.10"
+  }
+}

@@ -1,0 +1,36 @@
+import { defineConfig, devices } from "@playwright/test";
+import { config as loadEnvironment } from "dotenv";
+
+loadEnvironment({ path: ".env" });
+
+export default defineConfig({
+  testDir: "./apps/web/e2e",
+  fullyParallel: false,
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  retries: 0,
+  reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
+  use: {
+    baseURL: "http://127.0.0.1:3000",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+  },
+  projects: [
+    { name: "desktop-chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "mobile-chromium", use: { ...devices["Pixel 7"] } },
+  ],
+  webServer: [
+    {
+      command: 'pnpm --filter "./packages/**" build && pnpm --filter @kroybikroy/api dev',
+      url: "http://127.0.0.1:4000/api/v1/health",
+      timeout: 120_000,
+      reuseExistingServer: true,
+    },
+    {
+      command: "pnpm --filter @kroybikroy/web dev",
+      url: "http://127.0.0.1:3000",
+      timeout: 120_000,
+      reuseExistingServer: true,
+    },
+  ],
+});

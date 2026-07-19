@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" role="img" aria-label="Demonstration camera rental illustration">
+  <rect width="640" height="420" fill="#e9efee"/><circle cx="500" cy="86" r="75" fill="#c69c53" opacity=".28"/>
+  <path d="M108 158h102l32-55h156l32 55h102c22 0 40 18 40 40v140c0 22-18 40-40 40H108c-22 0-40-18-40-40V198c0-22 18-40 40-40z" fill="#0c2d3a"/>
+  <circle cx="320" cy="267" r="93" fill="#d7e5e4" stroke="#0a7a66" stroke-width="18"/><circle cx="320" cy="267" r="46" fill="#0c2d3a"/><circle cx="466" cy="206" r="14" fill="#c69c53"/>
+</svg>
