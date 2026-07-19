@@ -6,12 +6,13 @@ loadEnvironment({ path: ".env" });
 export default defineConfig({
   testDir: "./apps/web/e2e",
   fullyParallel: false,
+  workers: 1,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   retries: 0,
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: "http://localhost:3000",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
@@ -22,13 +23,13 @@ export default defineConfig({
   webServer: [
     {
       command: 'pnpm --filter "./packages/**" build && pnpm --filter @kroybikroy/api dev',
-      url: "http://127.0.0.1:4000/api/v1/health",
+      url: "http://localhost:4000/api/v1/health",
       timeout: 120_000,
       reuseExistingServer: true,
     },
     {
       command: "pnpm --filter @kroybikroy/web dev",
-      url: "http://127.0.0.1:3000",
+      url: "http://localhost:3000",
       timeout: 120_000,
       reuseExistingServer: true,
     },

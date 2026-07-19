@@ -1,0 +1,97 @@
+import { expect, test } from "@playwright/test";
+
+const acceptanceCode = process.env.ACCEPTANCE_OTP_CODE;
+
+function syntheticPhone(seed: number): string {
+  return `01702${seed.toString().padStart(6, "0").slice(-6)}`;
+}
+
+test.describe("authenticated seller journey", () => {
+  test.skip(({ isMobile }) => isMobile, "The complete journey runs once in the desktop project.");
+
+  test("signs in, resumes an autosaved property-rent draft, previews, and submits it privately", async ({
+    page,
+  }) => {
+    if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
+    const unique = Date.now() % 1_000_000;
+    const title = `Synthetic acceptance apartment ${unique}`;
+
+    await page.goto("/sign-in?lang=en");
+    await page.getByLabel("Bangladesh mobile number").fill(syntheticPhone(unique));
+    await Promise.all([
+      page.waitForURL(/\/verify-phone/),
+      page.getByRole("button", { name: "Send verification code" }).click(),
+    ]);
+    await page.getByLabel("Verification code").fill(acceptanceCode);
+    await page.getByRole("button", { name: "Continue" }).click();
+
+    await expect(page).toHaveURL(/\/onboarding/);
+    await page.getByLabel("Display name").fill("Synthetic browser seller");
+    await page.getByText("Individual seller", { exact: true }).click();
+    await page.getByRole("button", { name: "Complete onboarding" }).click();
+
+    await expect(page).toHaveURL(/\/post\?/);
+    await page.getByRole("link", { name: "Create a listing draft" }).click();
+    await page.getByRole("button", { name: "Offer for rent" }).click();
+    await page.getByRole("button", { name: /Residential property rent/ }).click();
+
+    await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
+    await page.getByLabel("Title (English)").fill(title);
+    await page
+      .getByLabel("Description (English)")
+      .fill("A complete synthetic browser listing used only for the acceptance journey.");
+    await page.getByLabel("Price (BDT)").fill("25000");
+    await page.getByLabel("Price period").selectOption("MONTH");
+    await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");
+    await page.getByLabel(/Bedrooms/).fill("2");
+    await page.getByLabel(/Bathrooms/).fill("2");
+    await page.getByLabel(/Size Sqft/).fill("950");
+    await expect(page.getByText("Saving…")).toBeVisible();
+    await expect(page.getByText("All changes saved")).toBeVisible();
+
+    await page.goto("/post?lang=en");
+    await expect(page.getByText(title)).toBeVisible();
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Title (English)")).toHaveValue(title);
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByLabel("Canonical public location").selectOption("loc-mirpur");
+    await expect(page.getByText("Saving…")).toBeVisible();
+    await expect(page.getByText("All changes saved")).toBeVisible();
+    await page.getByRole("button", { name: "Preview listing" }).click();
+
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText(/remains private until a future review/)).toBeVisible();
+    await page.getByRole("button", { name: "Submit for review" }).click();
+    await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
+    await expect(page.getByText(/not published or searchable/)).toBeVisible();
+    await page.getByRole("link", { name: "My listings" }).click();
+    await expect(page.getByText(title)).toBeVisible();
+    await expect(page.getByText("Submitted for review", { exact: true })).toBeVisible();
+
+    await page.goto(`/search?q=${unique}&lang=en`);
+    await expect(
+      page.getByRole("heading", { name: "No demonstration listings found" }),
+    ).toBeVisible();
+  });
+
+  test("shows Bangla labels across the critical account and posting entry points", async ({
+    page,
+  }) => {
+    await page.goto("/sign-in?lang=bn");
+    await expect(page.getByRole("heading", { name: "ফোন নম্বর দিয়ে সাইন ইন করুন" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "যাচাইকরণ কোড পাঠান" })).toBeVisible();
+  });
+});
+
+test("mobile Post navigation enters the authenticated posting boundary", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "This behavior is specific to the mobile project.");
+  await page.goto("/?lang=en");
+  await Promise.all([
+    page.waitForURL(/\/sign-in/),
+    page.getByRole("navigation", { name: "Mobile" }).getByRole("link", { name: "Post" }).click(),
+  ]);
+  await expect(page.getByRole("heading", { name: "Sign in with your phone" })).toBeVisible();
+});
