@@ -1,0 +1,744 @@
+"use client";
+
+import Image from "next/image";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import type { ListingDraftDto, Locale, PostingConfigurationDto } from "@kroybikroy/contracts";
+import { Money } from "@kroybikroy/ui";
+
+import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
+import { privateCopy } from "../lib/private-copy";
+
+const intentLabels = {
+  en: { BUY: "Sell", RENT: "Offer for rent", SERVICE: "Offer a service", JOB: "Post a job" },
+  bn: { BUY: "বিক্রি", RENT: "ভাড়ার প্রস্তাব", SERVICE: "সেবা দিন", JOB: "চাকরি দিন" },
+} as const;
+
+const periodLabels = {
+  en: {
+    FIXED: "Fixed",
+    HOUR: "Per hour",
+    DAY: "Per day",
+    WEEK: "Per week",
+    MONTH: "Per month",
+    YEAR: "Per year",
+  },
+  bn: {
+    FIXED: "নির্দিষ্ট",
+    HOUR: "প্রতি ঘণ্টা",
+    DAY: "প্রতি দিন",
+    WEEK: "প্রতি সপ্তাহ",
+    MONTH: "প্রতি মাস",
+    YEAR: "প্রতি বছর",
+  },
+} as const;
+
+const statusLabels = {
+  en: { DRAFT: "Draft", SUBMITTED: "Submitted for review" },
+  bn: { DRAFT: "ড্রাফট", SUBMITTED: "পর্যালোচনার জন্য জমা" },
+} as const;
+
+function loading(locale: Locale) {
+  return <p aria-live="polite">{locale === "bn" ? "লোড হচ্ছে…" : "Loading…"}</p>;
+}
+
+function usePrivateRoute(locale: Locale) {
+  const router = useRouter();
+  return (error: unknown) => {
+    if (error instanceof PrivateApiError && error.status === 401) {
+      router.replace(`/sign-in?lang=${locale}`);
+      return true;
+    }
+    return false;
+  };
+}
+
+export function DraftListClient({ locale, heading }: { locale: Locale; heading?: string }) {
+  const t = privateCopy[locale];
+  const handlePrivateError = usePrivateRoute(locale);
+  const [drafts, setDrafts] = useState<ListingDraftDto[] | null>(null);
+
+  useEffect(() => {
+    void privateApi<{ items: ListingDraftDto[] }>("/seller/listings")
+      .then((response) => setDrafts(response.items))
+      .catch(handlePrivateError);
+  }, []);
+
+  return (
+    <section className="private-card wide-card">
+      <div className="section-heading-row">
+        <div>
+          <span className="demo-label">{t.demo}</span>
+          <h1>{heading ?? t.drafts}</h1>
+        </div>
+        <Link className="primary-action compact-action" href={`/post/new?lang=${locale}`}>
+          {t.newListing}
+        </Link>
+      </div>
+      {drafts === null ? (
+        loading(locale)
+      ) : drafts.length === 0 ? (
+        <p>{t.noDrafts}</p>
+      ) : (
+        <div className="draft-list">
+          {drafts.map((draft) => (
+            <article className="draft-row" key={draft.id}>
+              <Image alt="" height={84} src={draft.imagePath} width={112} />
+              <div>
+                <span className={`status-pill ${draft.status.toLowerCase()}`}>
+                  {statusLabels[locale][draft.status]}
+                </span>
+                <h2>{draft.title[locale] || draft.category.label[locale]}</h2>
+                <p>
+                  {draft.category.label[locale]} ·{" "}
+                  {new Date(draft.updatedAt).toLocaleString(locale === "bn" ? "bn-BD" : "en-BD")}
+                </p>
+              </div>
+              <Link
+                className="secondary-action"
+                href={
+                  draft.status === "DRAFT"
+                    ? `/post/${draft.id}?lang=${locale}`
+                    : `/seller/listings/${draft.id}?lang=${locale}`
+                }
+              >
+                {draft.status === "DRAFT" ? t.resume : t.view}
+              </Link>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function NewDraftClient({ locale }: { locale: Locale }) {
+  const t = privateCopy[locale];
+  const router = useRouter();
+  const handlePrivateError = usePrivateRoute(locale);
+  const [configuration, setConfiguration] = useState<PostingConfigurationDto | null>(null);
+  const [intent, setIntent] = useState<"BUY" | "RENT" | "SERVICE" | "JOB" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    void privateApi<PostingConfigurationDto>("/posting/configuration")
+      .then(setConfiguration)
+      .catch(handlePrivateError);
+  }, []);
+
+  async function chooseCategory(categoryId: string) {
+    if (!intent) return;
+    setBusy(true);
+    setError("");
+    try {
+      const draft = await privateApi<ListingDraftDto>("/listing-drafts", {
+        method: "POST",
+        headers: { "idempotency-key": idempotencyKey() },
+        body: JSON.stringify({ intent, categoryId }),
+      });
+      router.push(`/post/${draft.id}?lang=${locale}`);
+    } catch (caught) {
+      if (!handlePrivateError(caught)) {
+        setError(
+          locale === "bn"
+            ? "ড্রাফট তৈরি করা যায়নি। আবার চেষ্টা করুন।"
+            : "The draft could not be created. Try again.",
+        );
+      }
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="private-card wide-card post-step">
+      <span className="demo-label">{t.demo}</span>
+      <p className="step-kicker">{intent ? "POST-002" : "POST-001"}</p>
+      <h1>{intent ? t.chooseCategory : t.chooseIntent}</h1>
+      {!intent ? (
+        <div className="choice-grid intent-grid">
+          {(Object.keys(intentLabels.en) as (keyof typeof intentLabels.en)[]).map((value) => (
+            <button
+              className="choice large-choice"
+              key={value}
+              onClick={() => setIntent(value)}
+              type="button"
+            >
+              <strong>{intentLabels[locale][value]}</strong>
+            </button>
+          ))}
+        </div>
+      ) : configuration ? (
+        <>
+          <button className="text-action" onClick={() => setIntent(null)} type="button">
+            ← {t.back}
+          </button>
+          <div className="category-choice-grid">
+            {configuration.categories
+              .filter((category) => category.supportedModes.includes(intent))
+              .map((category) => (
+                <button
+                  className="category-choice"
+                  disabled={busy}
+                  key={category.id}
+                  onClick={() => void chooseCategory(category.id)}
+                  type="button"
+                >
+                  <strong>{category.label[locale]}</strong>
+                  <span>{intentLabels[locale][intent]}</span>
+                </button>
+              ))}
+          </div>
+        </>
+      ) : (
+        loading(locale)
+      )}
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+interface DraftForm {
+  titleEn: string;
+  titleBn: string;
+  descriptionEn: string;
+  descriptionBn: string;
+  priceTaka: string;
+  pricePeriod: "FIXED" | "HOUR" | "DAY" | "WEEK" | "MONTH" | "YEAR";
+  publicLocationId: string;
+  publicAttributes: Record<string, string | boolean>;
+}
+
+function formFromDraft(draft: ListingDraftDto): DraftForm {
+  return {
+    titleEn: draft.title.en,
+    titleBn: draft.title.bn,
+    descriptionEn: draft.description.en,
+    descriptionBn: draft.description.bn,
+    priceTaka: draft.price ? String(draft.price.amountMinor / 100) : "",
+    pricePeriod: draft.price?.period ?? "FIXED",
+    publicLocationId: draft.publicLocation?.id ?? "",
+    publicAttributes: Object.fromEntries(
+      draft.category.attributeSchema.fields.map((field) => [
+        field.id,
+        draft.publicAttributes[field.id] === undefined
+          ? ""
+          : String(draft.publicAttributes[field.id]),
+      ]),
+    ),
+  };
+}
+
+function savePayload(form: DraftForm, draft: ListingDraftDto) {
+  const attributes: Record<string, string | number | boolean> = {};
+  for (const field of draft.category.attributeSchema.fields) {
+    const raw = form.publicAttributes[field.id];
+    if (raw === "" || raw === undefined) continue;
+    if (field.type === "number") attributes[field.id] = Number(raw);
+    else if (field.type === "boolean") attributes[field.id] = raw === true || raw === "true";
+    else attributes[field.id] = String(raw);
+  }
+  return {
+    titleEn: form.titleEn,
+    titleBn: form.titleBn,
+    descriptionEn: form.descriptionEn,
+    descriptionBn: form.descriptionBn,
+    ...(form.priceTaka ? { priceAmountMinor: Math.round(Number(form.priceTaka) * 100) } : {}),
+    pricePeriod: form.pricePeriod,
+    ...(form.publicLocationId ? { publicLocationId: form.publicLocationId } : {}),
+    publicAttributes: attributes,
+  };
+}
+
+export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId: string }) {
+  const t = privateCopy[locale];
+  const router = useRouter();
+  const handlePrivateError = usePrivateRoute(locale);
+  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  const [configuration, setConfiguration] = useState<PostingConfigurationDto | null>(null);
+  const [form, setForm] = useState<DraftForm | null>(null);
+  const [step, setStep] = useState<"details" | "location">("details");
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "error" | "conflict">("saved");
+  const lastSaved = useRef("");
+  const saving = useRef(false);
+
+  async function load() {
+    try {
+      const [loadedDraft, loadedConfiguration] = await Promise.all([
+        privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`),
+        privateApi<PostingConfigurationDto>("/posting/configuration"),
+      ]);
+      if (loadedDraft.status === "SUBMITTED") {
+        router.replace(`/post/${draftId}/submitted?lang=${locale}`);
+        return;
+      }
+      const loadedForm = formFromDraft(loadedDraft);
+      lastSaved.current = JSON.stringify(savePayload(loadedForm, loadedDraft));
+      setDraft(loadedDraft);
+      setConfiguration(loadedConfiguration);
+      setForm(loadedForm);
+      setSaveState("saved");
+    } catch (caught) {
+      handlePrivateError(caught);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, [draftId]);
+
+  async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
+    if (!draft || saving.current) return null;
+    const payload = savePayload(currentForm, draft);
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSaved.current) return draft;
+    saving.current = true;
+    setSaveState("saving");
+    try {
+      const saved = await privateApi<ListingDraftDto>(
+        `/listing-drafts/${encodeURIComponent(draft.id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ expectedVersion: draft.version, ...payload }),
+        },
+      );
+      lastSaved.current = serialized;
+      setDraft(saved);
+      setSaveState("saved");
+      return saved;
+    } catch (caught) {
+      if (caught instanceof PrivateApiError && caught.status === 409) setSaveState("conflict");
+      else if (!handlePrivateError(caught)) setSaveState("error");
+      return null;
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (!form || !draft) return;
+    const serialized = JSON.stringify(savePayload(form, draft));
+    if (serialized === lastSaved.current) return;
+    setSaveState("saving");
+    const timer = setTimeout(() => void persist(form), 700);
+    return () => clearTimeout(timer);
+  }, [form, draft?.version]);
+
+  function updateAttribute(fieldId: string, value: string | boolean) {
+    setForm((current) =>
+      current
+        ? { ...current, publicAttributes: { ...current.publicAttributes, [fieldId]: value } }
+        : current,
+    );
+  }
+
+  async function preview() {
+    if (!form || !draft) return;
+    const saved = await persist(form);
+    if (saved || JSON.stringify(savePayload(form, draft)) === lastSaved.current) {
+      router.push(`/post/${draftId}/preview?lang=${locale}`);
+    }
+  }
+
+  if (!draft || !form || !configuration) return loading(locale);
+  const saveMessage =
+    saveState === "saving"
+      ? t.saveStateSaving
+      : saveState === "error"
+        ? t.saveStateError
+        : saveState === "conflict"
+          ? t.conflict
+          : t.saveStateSaved;
+
+  return (
+    <section className="private-card wide-card post-step editor-card">
+      <div className="editor-heading">
+        <div>
+          <span className="demo-label">{t.demo}</span>
+          <p className="step-kicker">{step === "details" ? "POST-003" : "POST-004"}</p>
+          <h1>{step === "details" ? t.details : t.location}</h1>
+        </div>
+        <p className={`save-state ${saveState}`} aria-live="polite">
+          {saveMessage}
+        </p>
+      </div>
+      {saveState === "conflict" ? (
+        <button className="secondary-action" onClick={() => void load()} type="button">
+          {t.reload}
+        </button>
+      ) : null}
+      {step === "details" ? (
+        <div className="private-form two-column-form">
+          <label>
+            Title (English)
+            <input
+              maxLength={120}
+              onChange={(event) => setForm({ ...form, titleEn: event.target.value })}
+              value={form.titleEn}
+            />
+          </label>
+          <label>
+            শিরোনাম (বাংলা)
+            <input
+              lang="bn"
+              maxLength={120}
+              onChange={(event) => setForm({ ...form, titleBn: event.target.value })}
+              value={form.titleBn}
+            />
+          </label>
+          <label className="full-field">
+            Description (English)
+            <textarea
+              maxLength={5000}
+              onChange={(event) => setForm({ ...form, descriptionEn: event.target.value })}
+              rows={5}
+              value={form.descriptionEn}
+            />
+          </label>
+          <label className="full-field">
+            বিবরণ (বাংলা)
+            <textarea
+              lang="bn"
+              maxLength={5000}
+              onChange={(event) => setForm({ ...form, descriptionBn: event.target.value })}
+              rows={5}
+              value={form.descriptionBn}
+            />
+          </label>
+          <label>
+            {locale === "bn" ? "মূল্য (টাকা)" : "Price (BDT)"}
+            <input
+              min="0"
+              onChange={(event) => setForm({ ...form, priceTaka: event.target.value })}
+              step="0.01"
+              type="number"
+              value={form.priceTaka}
+            />
+          </label>
+          <label>
+            {locale === "bn" ? "মূল্যের সময়কাল" : "Price period"}
+            <select
+              onChange={(event) =>
+                setForm({ ...form, pricePeriod: event.target.value as DraftForm["pricePeriod"] })
+              }
+              value={form.pricePeriod}
+            >
+              {Object.entries(periodLabels[locale]).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="full-field dynamic-fields">
+            <h2>{draft.category.label[locale]}</h2>
+            {draft.category.attributeSchema.fields.map((field) => (
+              <label key={field.id}>
+                {field.label[locale]}
+                {field.required ? " *" : ""}
+                {field.allowedValues ? (
+                  <select
+                    onChange={(event) => updateAttribute(field.id, event.target.value)}
+                    value={String(form.publicAttributes[field.id] ?? "")}
+                  >
+                    <option value="">—</option>
+                    {field.allowedValues.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                ) : field.type === "boolean" ? (
+                  <select
+                    onChange={(event) => updateAttribute(field.id, event.target.value)}
+                    value={String(form.publicAttributes[field.id] ?? "")}
+                  >
+                    <option value="">—</option>
+                    <option value="true">{locale === "bn" ? "হ্যাঁ" : "Yes"}</option>
+                    <option value="false">{locale === "bn" ? "না" : "No"}</option>
+                  </select>
+                ) : (
+                  <input
+                    min={field.minimum}
+                    max={field.maximum}
+                    onChange={(event) => updateAttribute(field.id, event.target.value)}
+                    type={field.type === "number" ? "number" : "text"}
+                    value={String(form.publicAttributes[field.id] ?? "")}
+                  />
+                )}
+              </label>
+            ))}
+          </div>
+          <div className="slice-notice full-field">
+            <strong>{t.mediaNotice}</strong>
+            <p>
+              {locale === "bn"
+                ? "প্রিভিউতে বিদ্যমান ক্যাটাগরি ডেমোনস্ট্রেশন ছবি ব্যবহার করা হবে।"
+                : "The existing category demonstration illustration will be used in preview."}
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="private-form">
+          <label>
+            {locale === "bn" ? "পাবলিক এলাকা" : "Canonical public location"}
+            <select
+              onChange={(event) => setForm({ ...form, publicLocationId: event.target.value })}
+              value={form.publicLocationId}
+            >
+              <option value="">{locale === "bn" ? "এলাকা বাছুন" : "Choose an area"}</option>
+              {configuration.locations.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.label[locale]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="privacy-notice">
+            <strong>{locale === "bn" ? "পাবলিক তথ্য" : "Public information"}</strong>
+            <p>{t.publicLocationNotice}</p>
+          </div>
+        </div>
+      )}
+      <div className="sticky-actions">
+        {step === "location" ? (
+          <button className="secondary-action" onClick={() => setStep("details")} type="button">
+            {t.back}
+          </button>
+        ) : (
+          <Link className="text-action" href={`/post?lang=${locale}`}>
+            {locale === "bn" ? "পরে চালিয়ে যাব" : "Leave and resume later"}
+          </Link>
+        )}
+        <button
+          className="primary-action"
+          disabled={saveState === "saving" || saveState === "conflict"}
+          onClick={() => (step === "details" ? setStep("location") : void preview())}
+          type="button"
+        >
+          {step === "details" ? t.next : t.preview}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function DraftPreviewClient({
+  locale,
+  draftId,
+  sellerView = false,
+}: {
+  locale: Locale;
+  draftId: string;
+  sellerView?: boolean;
+}) {
+  const t = privateCopy[locale];
+  const router = useRouter();
+  const handlePrivateError = usePrivateRoute(locale);
+  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+      .then(setDraft)
+      .catch(handlePrivateError);
+  }, [draftId]);
+
+  async function submit() {
+    if (!draft) return;
+    setBusy(true);
+    setError("");
+    try {
+      await privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draft.id)}/submit`, {
+        method: "POST",
+        headers: { "idempotency-key": idempotencyKey() },
+        body: JSON.stringify({ expectedVersion: draft.version }),
+      });
+      router.replace(`/post/${draft.id}/submitted?lang=${locale}`);
+    } catch (caught) {
+      if (!handlePrivateError(caught))
+        setError(
+          locale === "bn"
+            ? "জমা দেওয়ার আগে প্রয়োজনীয় সব তথ্য পূরণ করুন।"
+            : "Complete every required field before submitting.",
+        );
+      setBusy(false);
+    }
+  }
+
+  if (!draft) return loading(locale);
+  return (
+    <section className="private-card wide-card preview-card">
+      <div className="section-heading-row">
+        <div>
+          <span className="demo-label">{t.demo}</span>
+          <p className="step-kicker">POST-007</p>
+          <h1>{t.preview}</h1>
+        </div>
+        <span className={`status-pill ${draft.status.toLowerCase()}`}>
+          {statusLabels[locale][draft.status]}
+        </span>
+      </div>
+      <p className="preview-disclosure">
+        {locale === "bn"
+          ? "এটি সংরক্ষিত তথ্যের ঠিক পাবলিক উপস্থাপনা। জমা দেওয়ার পরও পর্যালোচনা না হওয়া পর্যন্ত এটি ব্যক্তিগত থাকবে।"
+          : "This is the exact public representation of the saved data. After submission it remains private until a future review approves it."}
+      </p>
+      <article className="listing-preview">
+        <Image alt="" height={360} priority src={draft.imagePath} width={540} />
+        <div>
+          <p>{draft.category.label[locale]}</p>
+          <h2>{draft.title[locale] || draft.title.en || draft.title.bn}</h2>
+          {draft.price ? (
+            <Money
+              amountMinor={draft.price.amountMinor}
+              locale={locale}
+              period={draft.price.period}
+            />
+          ) : (
+            <p>—</p>
+          )}
+          <p>{draft.publicLocation?.label[locale] ?? "—"}</p>
+          <p>{draft.description[locale] || draft.description.en || draft.description.bn}</p>
+          <dl className="attribute-preview">
+            {Object.entries(draft.publicAttributes).map(([key, value]) => {
+              const field = draft.category.attributeSchema.fields.find(
+                (candidate) => candidate.id === key,
+              );
+              return (
+                <div key={key}>
+                  <dt>{field?.label[locale] ?? key}</dt>
+                  <dd>
+                    {typeof value === "boolean"
+                      ? value
+                        ? locale === "bn"
+                          ? "হ্যাঁ"
+                          : "Yes"
+                        : locale === "bn"
+                          ? "না"
+                          : "No"
+                      : value}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+          <div className="slice-notice">
+            <strong>{t.mediaNotice}</strong>
+          </div>
+        </div>
+      </article>
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="sticky-actions">
+        {draft.status === "DRAFT" && !sellerView ? (
+          <>
+            <Link className="secondary-action" href={`/post/${draft.id}?lang=${locale}`}>
+              {t.back}
+            </Link>
+            <button
+              className="primary-action"
+              disabled={busy}
+              onClick={() => void submit()}
+              type="button"
+            >
+              {t.submit}
+            </button>
+          </>
+        ) : (
+          <Link className="primary-action" href={`/seller/listings?lang=${locale}`}>
+            {t.myListings}
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: string }) {
+  const t = privateCopy[locale];
+  const handlePrivateError = usePrivateRoute(locale);
+  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  useEffect(() => {
+    void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+      .then(setDraft)
+      .catch(handlePrivateError);
+  }, [draftId]);
+  return (
+    <section className="private-card outcome-card">
+      <span className="demo-label">{t.demo}</span>
+      <p className="step-kicker">POST-008</p>
+      <div className="outcome-mark" aria-hidden="true">
+        ✓
+      </div>
+      <h1>{t.submitted}</h1>
+      <p>{t.submittedBody}</p>
+      {draft ? (
+        <p>
+          <strong>{draft.title[locale] || draft.title.en || draft.category.label[locale]}</strong> ·{" "}
+          {statusLabels[locale][draft.status]}
+        </p>
+      ) : null}
+      <div className="action-row">
+        <Link className="primary-action" href={`/seller/listings?lang=${locale}`}>
+          {t.myListings}
+        </Link>
+        <Link className="secondary-action" href={`/post/new?lang=${locale}`}>
+          {t.newListing}
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+export function SellerOverviewClient({ locale }: { locale: Locale }) {
+  const t = privateCopy[locale];
+  const [items, setItems] = useState<ListingDraftDto[]>([]);
+  const handlePrivateError = usePrivateRoute(locale);
+  useEffect(() => {
+    void privateApi<{ items: ListingDraftDto[] }>("/seller/listings")
+      .then((response) => setItems(response.items))
+      .catch(handlePrivateError);
+  }, []);
+  const counts = useMemo(
+    () => ({
+      drafts: items.filter((item) => item.status === "DRAFT").length,
+      submitted: items.filter((item) => item.status === "SUBMITTED").length,
+    }),
+    [items],
+  );
+  return (
+    <section className="private-card wide-card">
+      <span className="demo-label">{t.demo}</span>
+      <h1>{t.sellerWorkspace}</h1>
+      <div className="seller-stats">
+        <article>
+          <strong>{counts.drafts}</strong>
+          <span>{statusLabels[locale].DRAFT}</span>
+        </article>
+        <article>
+          <strong>{counts.submitted}</strong>
+          <span>{statusLabels[locale].SUBMITTED}</span>
+        </article>
+      </div>
+      <div className="action-row">
+        <Link className="primary-action" href={`/post/new?lang=${locale}`}>
+          {t.newListing}
+        </Link>
+        <Link className="secondary-action" href={`/seller/listings?lang=${locale}`}>
+          {t.myListings}
+        </Link>
+      </div>
+    </section>
+  );
+}
