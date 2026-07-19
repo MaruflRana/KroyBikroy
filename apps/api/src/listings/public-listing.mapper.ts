@@ -43,7 +43,14 @@ function publicAttributes(
 }
 
 export function mapPublicListing(listing: ListingForPublic): PublicListingDto {
-  if (listing.status !== "PUBLISHED" || listing.currency !== "BDT" || !listing.publishedAt) {
+  if (
+    listing.status !== "PUBLISHED" ||
+    listing.currency !== "BDT" ||
+    !listing.publishedAt ||
+    listing.priceAmountMinor === null ||
+    listing.pricePeriod === null ||
+    listing.publicLocationId === null
+  ) {
     throw new Error("A non-public listing reached the public mapper.");
   }
   const amountMinor = Number(listing.priceAmountMinor);

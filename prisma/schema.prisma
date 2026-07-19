@@ -75,6 +75,132 @@ enum TestDataClass {
   DEMONSTRATION
 }
 
+enum AccountLocale {
+  EN
+  BN
+}
+
+enum AccountPath {
+  INDIVIDUAL
+  INDIVIDUAL_SELLER
+  PROFESSIONAL
+}
+
+enum OrganizationRole {
+  OWNER
+  POSTER
+  VIEWER
+}
+
+enum MembershipStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum ListingOrigin {
+  SEEDED
+  USER_CREATED
+}
+
+enum ListingVersionKind {
+  DRAFT_SAVE
+  SUBMISSION
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+model UserAccount {
+  id                     String                   @id
+  displayName            String?
+  preferredLocale        AccountLocale            @default(EN)
+  accountPath            AccountPath?
+  onboardingCompletedAt  DateTime?
+  selectedOrganizationId String?
+  selectedOrganization   Organization?            @relation("SelectedOrganization", fields: [selectedOrganizationId], references: [id], onDelete: SetNull)
+  phoneIdentities        PhoneIdentity[]
+  sessions               Session[]
+  memberships            OrganizationMembership[]
+  ownedListings          Listing[]                @relation("IndividualListingOwner")
+  createdListings        Listing[]                @relation("ListingCreator")
+  listingVersions        ListingVersion[]         @relation("ListingVersionActor")
+  idempotencyRecords     IdempotencyRecord[]
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+
+  @@index([selectedOrganizationId])
+}
+
+model PhoneIdentity {
+  id         String      @id
+  userId     String
+  user       UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneE164  String      @unique
+  verifiedAt DateTime
+  createdAt  DateTime    @default(now())
+
+  @@index([userId])
+}
+
+model OtpChallenge {
+  id             String    @id
+  phoneE164      String
+  codeHash       String
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  failedAttempts Int       @default(0)
+  maxAttempts    Int       @default(5)
+  createdAt      DateTime  @default(now())
+
+  @@index([phoneE164, createdAt])
+  @@index([expiresAt])
+}
+
+model Session {
+  id            String      @id
+  userId        String
+  user          UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash     String      @unique
+  csrfTokenHash String
+  expiresAt     DateTime
+  lastSeenAt    DateTime    @default(now())
+  revokedAt     DateTime?
+  createdAt     DateTime    @default(now())
+
+  @@index([userId, revokedAt, expiresAt])
+}
+
+model Organization {
+  id              String                   @id
+  name            String
+  slug            String                   @unique
+  synthetic       Boolean                  @default(true)
+  memberships     OrganizationMembership[]
+  listings        Listing[]                @relation("OrganizationListingOwner")
+  selectedByUsers UserAccount[]            @relation("SelectedOrganization")
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+}
+
+model OrganizationMembership {
+  id             String           @id
+  organizationId String
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           UserAccount      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           OrganizationRole
+  status         MembershipStatus @default(ACTIVE)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+}
+
 model Category {
   id                String                  @id
   slug              String                  @unique
@@ -186,38 +312,121 @@ model LocationAlias {
 }
 
 model Listing {
-  id                String                 @id
-  slug              String                 @unique
-  version           Int                    @default(1)
-  titleEn           String
-  titleBn           String
-  descriptionEn     String
-  descriptionBn     String
-  categoryId        String
-  category          Category               @relation(fields: [categoryId], references: [id])
-  categoryVersionId String
-  categoryVersion   CategoryVersion        @relation(fields: [categoryVersionId], references: [id])
-  status            ListingStatus
-  priceAmountMinor  BigInt
-  currency          String                 @default("BDT")
-  pricePeriod       PricePeriod
-  publicLocationId  String
-  publicLocation    LocationNode           @relation(fields: [publicLocationId], references: [id])
-  publicLocationEn  String
-  publicLocationBn  String
-  publicAttributes  Json
-  sellerType        SellerType
-  freshnessAt       DateTime
-  publishedAt       DateTime?
-  expiresAt         DateTime?
-  imagePath         String
-  testDataClass     TestDataClass          @default(DEMONSTRATION)
-  searchDocument    ListingSearchDocument?
-  createdAt         DateTime               @default(now())
-  updatedAt         DateTime               @updatedAt
+  id                  String                 @id
+  slug                String                 @unique
+  version             Int                    @default(1)
+  titleEn             String                 @default("")
+  titleBn             String                 @default("")
+  descriptionEn       String                 @default("")
+  descriptionBn       String                 @default("")
+  categoryId          String
+  category            Category               @relation(fields: [categoryId], references: [id])
+  categoryVersionId   String
+  categoryVersion     CategoryVersion        @relation(fields: [categoryVersionId], references: [id])
+  status              ListingStatus
+  mode                ListingMode            @default(BUY)
+  priceAmountMinor    BigInt?
+  currency            String                 @default("BDT")
+  pricePeriod         PricePeriod?
+  publicLocationId    String?
+  publicLocation      LocationNode?          @relation(fields: [publicLocationId], references: [id])
+  publicLocationEn    String                 @default("")
+  publicLocationBn    String                 @default("")
+  publicAttributes    Json
+  sellerType          SellerType
+  freshnessAt         DateTime
+  publishedAt         DateTime?
+  expiresAt           DateTime?
+  imagePath           String
+  testDataClass       TestDataClass          @default(DEMONSTRATION)
+  origin              ListingOrigin          @default(SEEDED)
+  ownerUserId         String?
+  ownerUser           UserAccount?           @relation("IndividualListingOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganizationId String?
+  ownerOrganization   Organization?          @relation("OrganizationListingOwner", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  createdByUserId     String?
+  createdByUser       UserAccount?           @relation("ListingCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  versions            ListingVersion[]
+  idempotencyRecords  IdempotencyRecord[]
+  outboxEvents        OutboxEvent[]
+  searchDocument      ListingSearchDocument?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
 
   @@index([status, categoryId, publicLocationId])
   @@index([publishedAt, expiresAt])
+  @@index([ownerUserId, status, updatedAt])
+  @@index([ownerOrganizationId, status, updatedAt])
+}
+
+model ListingVersion {
+  id                String             @id
+  listingId         String
+  listing           Listing            @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  version           Int
+  kind              ListingVersionKind
+  categoryVersionId String
+  snapshot          Json
+  createdByUserId   String
+  createdByUser     UserAccount        @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt         DateTime           @default(now())
+
+  @@unique([listingId, version, kind])
+  @@index([listingId, createdAt])
+}
+
+model IdempotencyRecord {
+  id             String      @id
+  userId         String
+  user           UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  command        String
+  idempotencyKey String
+  requestHash    String
+  responseStatus Int
+  responseBody   Json
+  listingId      String?
+  listing        Listing?    @relation(fields: [listingId], references: [id], onDelete: SetNull)
+  expiresAt      DateTime
+  createdAt      DateTime    @default(now())
+
+  @@unique([userId, command, idempotencyKey])
+  @@index([expiresAt])
+}
+
+model AuditEvent {
+  id         String   @id
+  actorType  String
+  actorId    String?
+  action     String
+  objectType String
+  objectId   String?
+  purpose    String
+  outcome    String
+  metadata   Json
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([objectType, objectId, createdAt])
+}
+
+model OutboxEvent {
+  id            String       @id
+  aggregateType String
+  aggregateId   String
+  eventType     String
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attemptCount  Int          @default(0)
+  availableAt   DateTime     @default(now())
+  processedAt   DateTime?
+  lastError     String?
+  listingId     String?
+  listing       Listing?     @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@unique([aggregateId, eventType])
+  @@index([status, availableAt])
 }
 
 model ListingSearchDocument {

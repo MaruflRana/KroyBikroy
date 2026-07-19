@@ -16,7 +16,18 @@ function assertSafeSeedEnvironment(): void {
 async function resetSeedOwnedData(): Promise<void> {
   await prisma.$transaction([
     prisma.listingSearchDocument.deleteMany(),
+    prisma.outboxEvent.deleteMany(),
+    prisma.idempotencyRecord.deleteMany(),
+    prisma.listingVersion.deleteMany(),
     prisma.listing.deleteMany(),
+    prisma.session.deleteMany(),
+    prisma.phoneIdentity.deleteMany(),
+    prisma.otpChallenge.deleteMany(),
+    prisma.organizationMembership.deleteMany(),
+    prisma.userAccount.updateMany({ data: { selectedOrganizationId: null } }),
+    prisma.organization.deleteMany(),
+    prisma.userAccount.deleteMany(),
+    prisma.auditEvent.deleteMany(),
     prisma.categoryFilterDefinition.deleteMany(),
     prisma.categoryAlias.deleteMany(),
     prisma.categoryVersion.deleteMany(),
@@ -24,6 +35,45 @@ async function resetSeedOwnedData(): Promise<void> {
     prisma.locationAlias.deleteMany(),
     prisma.locationNode.deleteMany(),
   ]);
+}
+
+const propertyRentLabelsBn: Record<string, string> = {
+  propertyType: "সম্পত্তির ধরন",
+  bedrooms: "শোবার ঘর",
+  bathrooms: "বাথরুম",
+  sizeSqft: "আয়তন (বর্গফুট)",
+  furnished: "সাজানো",
+};
+
+function humanizeFieldId(fieldId: string): string {
+  return fieldId
+    .replace(/([a-z])([A-Z])/gu, "$1 $2")
+    .replace(/^./u, (letter) => letter.toUpperCase());
+}
+
+function formalizeAttributeSchema(category: (typeof categorySeeds)[number]): Prisma.InputJsonValue {
+  return {
+    version: 1,
+    fields: category.publicAttributeSchema.fields.map((field) => {
+      const allowedValues =
+        field.id === "propertyType"
+          ? ["Apartment", "House"]
+          : category.filters.find(
+              (filter) => filter.fieldId === field.id && filter.type === "SELECT",
+            )?.allowedValues;
+      const labelEn = humanizeFieldId(field.id);
+      const required =
+        category.id === "cat-property-rent" &&
+        ["propertyType", "bedrooms", "bathrooms", "sizeSqft"].includes(field.id);
+      return {
+        ...field,
+        required,
+        label: { en: labelEn, bn: propertyRentLabelsBn[field.id] ?? labelEn },
+        ...(allowedValues ? { allowedValues } : {}),
+        ...(field.type === "number" ? { minimum: 0, maximum: 1_000_000_000 } : {}),
+      };
+    }),
+  };
 }
 
 async function seedCategories(): Promise<void> {
@@ -48,7 +98,7 @@ async function seedCategories(): Promise<void> {
             descriptionBn: category.descriptionBn,
             supportedModes: category.supportedModes,
             riskTier: category.riskTier,
-            publicAttributeSchema: category.publicAttributeSchema,
+            publicAttributeSchema: formalizeAttributeSchema(category),
             active: true,
             effectiveAt: EFFECTIVE_AT,
             filters: {
@@ -94,6 +144,14 @@ async function seedLocations(): Promise<void> {
 
 async function seedListings(): Promise<void> {
   for (const listing of listingSeeds) {
+    const mode =
+      listing.categoryId === "cat-property-rent" || listing.categoryId === "cat-rental-item"
+        ? "RENT"
+        : listing.categoryId === "cat-local-service"
+          ? "SERVICE"
+          : listing.categoryId === "cat-job"
+            ? "JOB"
+            : "BUY";
     await prisma.listing.create({
       data: {
         id: listing.id,
@@ -106,6 +164,7 @@ async function seedListings(): Promise<void> {
         categoryId: listing.categoryId,
         categoryVersionId: listing.categoryVersionId,
         status: listing.status,
+        mode,
         priceAmountMinor: listing.priceAmountMinor,
         currency: "BDT",
         pricePeriod: listing.pricePeriod,
@@ -143,15 +202,64 @@ async function seedListings(): Promise<void> {
   }
 }
 
+async function seedAcceptanceAccounts(): Promise<void> {
+  await prisma.userAccount.createMany({
+    data: [
+      {
+        id: "demo-account-individual",
+        displayName: "Demonstration individual",
+        preferredLocale: "EN",
+        accountPath: "INDIVIDUAL",
+        onboardingCompletedAt: EFFECTIVE_AT,
+      },
+      {
+        id: "demo-account-seller",
+        displayName: "Demonstration seller",
+        preferredLocale: "EN",
+        accountPath: "INDIVIDUAL_SELLER",
+        onboardingCompletedAt: EFFECTIVE_AT,
+      },
+      {
+        id: "demo-account-professional",
+        displayName: "Demonstration professional member",
+        preferredLocale: "BN",
+        accountPath: "PROFESSIONAL",
+        onboardingCompletedAt: EFFECTIVE_AT,
+      },
+    ],
+  });
+  await prisma.organization.create({
+    data: {
+      id: "demo-organization-market",
+      name: "Demonstration Market Organisation",
+      slug: "demonstration-market-organisation",
+      synthetic: true,
+      memberships: {
+        create: {
+          id: "demo-membership-professional",
+          userId: "demo-account-professional",
+          role: "POSTER",
+          status: "ACTIVE",
+        },
+      },
+    },
+  });
+  await prisma.userAccount.update({
+    where: { id: "demo-account-professional" },
+    data: { selectedOrganizationId: "demo-organization-market" },
+  });
+}
+
 async function main(): Promise<void> {
   assertSafeSeedEnvironment();
   await resetSeedOwnedData();
   await seedCategories();
   await seedLocations();
   await seedListings();
+  await seedAcceptanceAccounts();
 
   console.log(
-    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, and ${listingSeeds.length} listings — Demonstration data.`,
+    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, and 3 synthetic accounts — Demonstration data.`,
   );
 }
 

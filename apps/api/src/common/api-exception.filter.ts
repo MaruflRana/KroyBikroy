@@ -58,6 +58,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
         requestId,
         fieldErrors: definition.fieldErrors ?? [],
         retryable: definition.retryable ?? false,
+        ...(definition.currentVersion === undefined
+          ? {}
+          : { currentVersion: definition.currentVersion }),
       },
     };
 

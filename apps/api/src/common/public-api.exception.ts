@@ -5,6 +5,7 @@ export interface PublicApiErrorDefinition {
   messageKey: string;
   fieldErrors?: { fieldId: string; code: string; messageKey: string }[];
   retryable?: boolean;
+  currentVersion?: number;
 }
 
 export class PublicApiException extends HttpException {

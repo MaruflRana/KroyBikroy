@@ -28,7 +28,7 @@ const environmentSchema = z
         message: "REDIS_URL must use the redis or rediss protocol",
       }),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
-    WEB_ORIGIN: z.url(),
+    WEB_ORIGIN: z.url().default("http://localhost:3000"),
     AUTH_OTP_MODE: z.enum(["disabled", "acceptance"]).default("disabled"),
     ACCEPTANCE_OTP_CODE: optionalAcceptanceCode,
     AUTH_OTP_HASH_SECRET: optionalHashSecret,
