@@ -25,6 +25,7 @@ jobs:
       DATABASE_URL: postgresql://kroybikroy:kroybikroy_dev@localhost:5432/kroybikroy?schema=public
       REDIS_URL: redis://localhost:6379
       NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+      WEB_ORIGIN: http://localhost:3000
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,6 +36,15 @@ jobs:
           node-version: 24.14.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Configure acceptance-only authentication
+        run: |
+          otp_code="$(printf '%06d' $(( ($(od -An -N4 -tu4 /dev/urandom) % 900000) + 100000 )))"
+          otp_secret="$(openssl rand -hex 32)"
+          echo "::add-mask::$otp_code"
+          echo "::add-mask::$otp_secret"
+          echo "AUTH_OTP_MODE=acceptance" >> "$GITHUB_ENV"
+          echo "ACCEPTANCE_OTP_CODE=$otp_code" >> "$GITHUB_ENV"
+          echo "AUTH_OTP_HASH_SECRET=$otp_secret" >> "$GITHUB_ENV"
       - run: pnpm db:migrate
       - run: pnpm db:seed
       - run: pnpm lint
