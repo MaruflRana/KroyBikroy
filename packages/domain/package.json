@@ -20,6 +20,7 @@
     "@kroybikroy/contracts": "workspace:*"
   },
   "devDependencies": {
+    "@types/node": "26.1.1",
     "typescript": "6.0.2"
   }
 }

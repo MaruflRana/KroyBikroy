@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+const optionalAcceptanceCode = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .regex(/^\d{4,10}$/u, "ACCEPTANCE_OTP_CODE must contain 4 to 10 digits")
+    .optional(),
+);
+
+const optionalHashSecret = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z.string().min(32, "AUTH_OTP_HASH_SECRET must contain at least 32 characters").optional(),
+);
+
 const environmentSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -15,6 +28,35 @@ const environmentSchema = z
         message: "REDIS_URL must use the redis or rediss protocol",
       }),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+    WEB_ORIGIN: z.url(),
+    AUTH_OTP_MODE: z.enum(["disabled", "acceptance"]).default("disabled"),
+    ACCEPTANCE_OTP_CODE: optionalAcceptanceCode,
+    AUTH_OTP_HASH_SECRET: optionalHashSecret,
+  })
+  .superRefine((value, context) => {
+    if (value.AUTH_OTP_MODE !== "acceptance") return;
+
+    if (value.NODE_ENV === "production") {
+      context.addIssue({
+        code: "custom",
+        path: ["AUTH_OTP_MODE"],
+        message: "acceptance OTP mode cannot be enabled in production",
+      });
+    }
+    if (!value.ACCEPTANCE_OTP_CODE) {
+      context.addIssue({
+        code: "custom",
+        path: ["ACCEPTANCE_OTP_CODE"],
+        message: "ACCEPTANCE_OTP_CODE is required in acceptance OTP mode",
+      });
+    }
+    if (!value.AUTH_OTP_HASH_SECRET) {
+      context.addIssue({
+        code: "custom",
+        path: ["AUTH_OTP_HASH_SECRET"],
+        message: "AUTH_OTP_HASH_SECRET is required in acceptance OTP mode",
+      });
+    }
   })
   .transform((value) => ({
     nodeEnv: value.NODE_ENV,
@@ -24,6 +66,10 @@ const environmentSchema = z
     databaseUrl: value.DATABASE_URL,
     redisUrl: value.REDIS_URL,
     logLevel: value.LOG_LEVEL,
+    webOrigin: value.WEB_ORIGIN,
+    otpMode: value.AUTH_OTP_MODE,
+    acceptanceOtpCode: value.ACCEPTANCE_OTP_CODE ?? null,
+    otpHashSecret: value.AUTH_OTP_HASH_SECRET ?? null,
   }));
 
 export type AppEnvironment = z.output<typeof environmentSchema>;
