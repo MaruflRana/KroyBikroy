@@ -45,15 +45,41 @@ test.describe("authenticated seller journey", () => {
       new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
     );
     await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
+    let releaseFirstSave: () => void = () => undefined;
+    let markFirstSaveStarted: () => void = () => undefined;
+    const firstSaveStarted = new Promise<void>((resolve) => {
+      markFirstSaveStarted = resolve;
+    });
+    const mayFinishFirstSave = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let delayedFirstSave = false;
+    await page.route("**/api/v1/listing-drafts/*", async (route) => {
+      if (route.request().method() === "PATCH" && !delayedFirstSave) {
+        delayedFirstSave = true;
+        markFirstSaveStarted();
+        await mayFinishFirstSave;
+      }
+      await route.continue();
+    });
+    await page.getByLabel("Title (English)").fill(`${title} first revision`);
+    await firstSaveStarted;
     await page.getByLabel("Title (English)").fill(title);
     await page.getByRole("button", { name: "Leave and resume later" }).click();
+    releaseFirstSave();
     await expect(page).toHaveURL(/\/post\?/);
     await expect(page.getByText(title)).toBeVisible();
     await page.getByRole("link", { name: "Resume draft" }).click();
     await expect(page.getByLabel("Title (English)")).toHaveValue(title);
-    await page
-      .getByLabel("Description (English)")
-      .fill("A complete synthetic browser listing used only for the acceptance journey.");
+    const description =
+      "A complete synthetic browser listing used only for the acceptance journey.";
+    await page.getByLabel("Description (English)").fill(description);
+    await page.getByRole("link", { name: "KroyBikroy home" }).click();
+    await expect(page).toHaveURL(/\/\?lang=en/);
+    await page.goto("/post?lang=en");
+    await expect(page.getByText(title)).toBeVisible();
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(description);
     await page.getByLabel("Price (BDT)").fill("25000");
     await page.getByLabel("Price period").selectOption("MONTH");
     await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");

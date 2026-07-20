@@ -275,7 +275,8 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const [step, setStep] = useState<"details" | "location">("details");
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error" | "conflict">("saved");
   const lastSaved = useRef("");
-  const saving = useRef(false);
+  const draftRef = useRef<ListingDraftDto | null>(null);
+  const queuedForm = useRef<DraftForm | null>(null);
   const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
 
   async function load() {
@@ -290,6 +291,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       }
       const loadedForm = formFromDraft(loadedDraft);
       lastSaved.current = JSON.stringify(savePayload(loadedForm, loadedDraft));
+      draftRef.current = loadedDraft;
       setDraft(loadedDraft);
       setConfiguration(loadedConfiguration);
       setForm(loadedForm);
@@ -304,35 +306,43 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }, [draftId]);
 
   async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
-    if (!draft) return null;
-    if (saving.current) return pendingSave.current;
-    const payload = savePayload(currentForm, draft);
-    const serialized = JSON.stringify(payload);
-    if (serialized === lastSaved.current) return draft;
-    saving.current = true;
-    setSaveState("saving");
+    queuedForm.current = currentForm;
+    if (pendingSave.current) return pendingSave.current;
     const operation = (async () => {
-      try {
-        const saved = await privateApi<ListingDraftDto>(
-          `/listing-drafts/${encodeURIComponent(draft.id)}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({ expectedVersion: draft.version, ...payload }),
-          },
-        );
-        lastSaved.current = serialized;
-        setDraft(saved);
-        setSaveState("saved");
-        return saved;
-      } catch (caught) {
-        if (caught instanceof PrivateApiError && caught.status === 409) setSaveState("conflict");
-        else if (!handlePrivateError(caught)) setSaveState("error");
-        return null;
-      } finally {
-        saving.current = false;
-        pendingSave.current = null;
+      let latestSaved = draftRef.current;
+      while (queuedForm.current) {
+        const nextForm = queuedForm.current;
+        queuedForm.current = null;
+        const currentDraft = draftRef.current;
+        if (!currentDraft) return null;
+        const payload = savePayload(nextForm, currentDraft);
+        const serialized = JSON.stringify(payload);
+        if (serialized === lastSaved.current) continue;
+        setSaveState("saving");
+        try {
+          const saved = await privateApi<ListingDraftDto>(
+            `/listing-drafts/${encodeURIComponent(currentDraft.id)}`,
+            {
+              method: "PATCH",
+              body: JSON.stringify({ expectedVersion: currentDraft.version, ...payload }),
+            },
+          );
+          lastSaved.current = serialized;
+          draftRef.current = saved;
+          setDraft(saved);
+          latestSaved = saved;
+        } catch (caught) {
+          queuedForm.current = null;
+          if (caught instanceof PrivateApiError && caught.status === 409) setSaveState("conflict");
+          else if (!handlePrivateError(caught)) setSaveState("error");
+          return null;
+        }
       }
-    })();
+      setSaveState("saved");
+      return latestSaved;
+    })().finally(() => {
+      pendingSave.current = null;
+    });
     pendingSave.current = operation;
     return operation;
   }
@@ -354,6 +364,38 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     window.addEventListener("beforeunload", protectUnsavedWork);
     return () => window.removeEventListener("beforeunload", protectUnsavedWork);
   }, [form, draft]);
+
+  useEffect(() => {
+    if (!form || !draft) return;
+    const flushBeforeClientNavigation = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        !(event.target instanceof Element)
+      ) {
+        return;
+      }
+      const anchor = event.target.closest<HTMLAnchorElement>("a[href]");
+      if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+      const destination = new URL(anchor.href, window.location.href);
+      if (destination.origin !== window.location.origin) return;
+      const serialized = JSON.stringify(savePayload(form, draft));
+      if (serialized === lastSaved.current) return;
+      event.preventDefault();
+      void (async () => {
+        const saved = await persist(form);
+        if (saved && serialized === lastSaved.current) {
+          router.push(`${destination.pathname}${destination.search}${destination.hash}`);
+        }
+      })();
+    };
+    document.addEventListener("click", flushBeforeClientNavigation, true);
+    return () => document.removeEventListener("click", flushBeforeClientNavigation, true);
+  }, [draft, form, router]);
 
   function updateAttribute(fieldId: string, value: string | boolean) {
     setForm((current) =>
