@@ -25,6 +25,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Database-backed API files share one migrated seed and may intentionally mutate governed references.
+    fileParallelism: false,
     include: [
       "apps/**/*.test.ts",
       "apps/**/*.spec.ts",
