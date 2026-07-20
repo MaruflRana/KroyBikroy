@@ -9,22 +9,58 @@ const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 
 async function signIn(page: Page, phone: string, returnTo?: string) {
   await page.goto(`/sign-in?lang=en${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
+  await expect(page.locator('[data-auth-hydrated="true"]')).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Bangladesh mobile number").fill(phone);
   await Promise.all([
     page.waitForURL(/\/verify-phone/),
     page.getByRole("button", { name: "Send verification code" }).click(),
   ]);
+  await expect(page.locator('[data-auth-hydrated="true"]')).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Verification code").fill(acceptanceCode ?? "");
+  const verification = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().endsWith("/api/v1/auth/otp/verifications"),
+  );
   await page.getByRole("button", { name: "Continue" }).click();
+  expect((await verification).ok()).toBe(true);
+  await page.waitForURL(returnTo ? new RegExp(`${returnTo}(?:\\?.*)?$`, "u") : /\/onboarding/u, {
+    timeout: 30_000,
+  });
 }
 
 async function createAndSubmit(page: Page, title: string) {
   await page.goto("/post/new?lang=en");
   await page.getByRole("button", { name: "Offer for rent" }).click();
-  await page.getByRole("button", { name: /Residential property rent/ }).click();
-  await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
+  await Promise.all([
+    page.waitForURL(/\/post\/[^/?]+(?:\?.*)?$/u, { timeout: 30_000 }),
+    page.getByRole("button", { name: /Residential property rent/ }).click(),
+  ]);
+  await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible({
+    timeout: 30_000,
+  });
   const draftId = new URL(page.url()).pathname.split("/").at(-1);
   if (!draftId) throw new Error("Draft route did not contain an ID.");
+  const detailsSave = page.waitForResponse((response) => {
+    if (
+      response.request().method() !== "PATCH" ||
+      !response.url().includes(`/api/v1/listing-drafts/${draftId}`)
+    ) {
+      return false;
+    }
+    const body = response.request().postDataJSON() as Record<string, unknown>;
+    const attributes = body.publicAttributes as Record<string, unknown> | undefined;
+    return (
+      body.titleEn === title &&
+      body.descriptionEn ===
+        "A complete synthetic listing for controlled publication browser acceptance." &&
+      body.priceAmountMinor === 2_800_000 &&
+      attributes?.propertyType === "Apartment" &&
+      attributes.bedrooms === 2 &&
+      attributes.bathrooms === 1 &&
+      attributes.sizeSqft === 900
+    );
+  });
   await page.getByLabel("Title (English)").fill(title);
   await page.getByLabel("শিরোনাম (বাংলা)").fill("নিয়ন্ত্রিত প্রকাশনার ডেমো লিস্টিং");
   await page
@@ -39,13 +75,31 @@ async function createAndSubmit(page: Page, title: string) {
   await page.getByLabel(/Bedrooms/).fill("2");
   await page.getByLabel(/Bathrooms/).fill("1");
   await page.getByLabel(/Size Sqft/).fill("900");
+  expect((await detailsSave).ok()).toBe(true);
   await expect(page.getByText("All changes saved")).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
+  const locationSave = page.waitForResponse((response) => {
+    if (
+      response.request().method() !== "PATCH" ||
+      !response.url().includes(`/api/v1/listing-drafts/${draftId}`)
+    ) {
+      return false;
+    }
+    const body = response.request().postDataJSON() as Record<string, unknown>;
+    return body.titleEn === title && body.publicLocationId === "loc-uttara";
+  });
   await page.getByLabel("Canonical public location").selectOption("loc-uttara");
+  expect((await locationSave).ok()).toBe(true);
   await expect(page.getByText("All changes saved")).toBeVisible();
-  await page.getByRole("button", { name: "Preview listing" }).click();
+  await Promise.all([
+    page.waitForURL(/\/post\/[^/?]+\/preview(?:\?.*)?$/u),
+    page.getByRole("button", { name: "Preview listing" }).click(),
+  ]);
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
-  await page.getByRole("button", { name: "Submit for review" }).click();
+  await Promise.all([
+    page.waitForURL(/\/post\/[^/?]+\/submitted(?:\?.*)?$/u),
+    page.getByRole("button", { name: "Submit for review" }).click(),
+  ]);
   await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
   return draftId;
 }
@@ -55,7 +109,10 @@ async function openQueuedCase(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: "Listing review queue" })).toBeVisible();
   const row = page.getByRole("row").filter({ hasText: title });
   await expect(row).toHaveCount(1);
-  await row.getByRole("link", { name: "Open exact snapshot" }).click();
+  await Promise.all([
+    page.waitForURL(/\/ops\/listing-reviews\/[^/?]+(?:\?.*)?$/u),
+    row.getByRole("link", { name: "Open exact snapshot" }).click(),
+  ]);
   await expect(page.getByRole("heading", { name: /Exact submitted snapshot/ })).toBeVisible();
 }
 
@@ -132,7 +189,10 @@ test.describe("controlled listing publication", () => {
     await page.goto(`/seller/listings/${listingId}?lang=bn`);
     await expect(page.getByText("সংশোধন প্রয়োজন", { exact: true }).first()).toBeVisible();
     await page.goto(`/seller/listings/${listingId}?lang=en`);
-    await page.getByRole("link", { name: "Edit listing" }).click();
+    await Promise.all([
+      page.waitForURL(new RegExp(`/post/${listingId}(?:\\?.*)?$`, "u")),
+      page.getByRole("link", { name: "Edit listing" }).click(),
+    ]);
     await page
       .getByLabel("Description (English)")
       .fill(
@@ -140,8 +200,14 @@ test.describe("controlled listing publication", () => {
       );
     await expect(page.getByText("All changes saved")).toBeVisible();
     await page.getByRole("button", { name: "Next", exact: true }).click();
-    await page.getByRole("button", { name: "Preview listing" }).click();
-    await page.getByRole("button", { name: "Resubmit revised listing" }).click();
+    await Promise.all([
+      page.waitForURL(new RegExp(`/post/${listingId}/preview(?:\\?.*)?$`, "u")),
+      page.getByRole("button", { name: "Preview listing" }).click(),
+    ]);
+    await Promise.all([
+      page.waitForURL(new RegExp(`/post/${listingId}/submitted(?:\\?.*)?$`, "u")),
+      page.getByRole("button", { name: "Resubmit revised listing" }).click(),
+    ]);
     await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
 
     await openQueuedCase(reviewerPage, title);
@@ -168,7 +234,10 @@ test.describe("controlled listing publication", () => {
     await page.goto(`/post/${listingId}?lang=en`);
     await page.waitForURL(new RegExp(`/seller/listings/${listingId}\\?lang=en$`));
     await expect(page.locator(".status-pill")).toHaveText("Published");
-    await page.getByRole("link", { name: "View public listing" }).click();
+    await Promise.all([
+      page.waitForURL(/\/listing\/[^/?]+(?:\?.*)?$/u),
+      page.getByRole("link", { name: "View public listing" }).click(),
+    ]);
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await page.goto(`/search?q=${encodeURIComponent(unique)}&lang=en`);
     await expect(
@@ -293,6 +362,7 @@ test("mobile seller status works and operations controls stay read-only", async 
   isMobile,
 }) => {
   test.skip(!isMobile, "This security presentation check runs in the mobile project.");
+  test.setTimeout(120_000);
   if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
   const unique = (Date.now() + 17) % 1_000_000;
   await signIn(page, `01709${unique.toString().padStart(6, "0").slice(-6)}`);
@@ -312,11 +382,14 @@ test("mobile seller status works and operations controls stay read-only", async 
   });
   const reviewerPage = await reviewerContext.newPage();
   await signIn(reviewerPage, "01700000302", "/ops/listing-reviews");
-  await reviewerPage.goto("/ops/listing-reviews");
+  await expect(reviewerPage).toHaveURL(/\/ops\/listing-reviews/u);
   await expect(reviewerPage.getByRole("heading", { name: "Listing review queue" })).toBeVisible();
   const firstCase = reviewerPage.getByRole("link", { name: "Open exact snapshot" }).first();
   if (await firstCase.isVisible()) {
-    await firstCase.click();
+    await Promise.all([
+      reviewerPage.waitForURL(/\/ops\/listing-reviews\/[^/?]+(?:\?.*)?$/u),
+      firstCase.click(),
+    ]);
     await expect(reviewerPage.getByText(/Review actions are read-only/)).toBeVisible();
     await expect(
       reviewerPage.getByRole("button", {

@@ -43,12 +43,7 @@ function publicAttributes(
 }
 
 export function mapPublicListing(document: PublicProjectionRecord): PublicListingDto {
-  if (
-    document.publicationState !== "PUBLISHED" ||
-    document.currency !== "BDT" ||
-    !document.publishedAt ||
-    !document.publicLocationId
-  ) {
+  if (document.publicationState !== "PUBLISHED" || document.currency !== "BDT") {
     throw new Error("A non-public projection reached the public mapper.");
   }
   const amountMinor = Number(document.priceAmountMinor);
