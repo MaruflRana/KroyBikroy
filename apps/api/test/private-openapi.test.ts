@@ -23,7 +23,10 @@ interface OperationShape {
 }
 
 interface OpenApiShape {
-  paths: Record<string, { get?: OperationShape; post?: OperationShape; patch?: OperationShape }>;
+  paths: Record<
+    string,
+    { delete?: OperationShape; get?: OperationShape; post?: OperationShape; patch?: OperationShape }
+  >;
 }
 
 function jsonSchema(operation: OperationShape): SchemaShape {
@@ -38,6 +41,15 @@ function responseSchema(operation: OperationShape, status: number): SchemaShape 
   const schema = response?.content?.["application/json"]?.schema;
   if (!schema) throw new Error(`Missing application/json response schema for ${status}`);
   return schema;
+}
+
+function expectErrorStatuses(operation: OperationShape, statuses: number[]): void {
+  for (const status of statuses) {
+    expect(responseSchema(operation, status)).toMatchObject({
+      required: ["error"],
+      additionalProperties: false,
+    });
+  }
 }
 
 describe("private API OpenAPI contract", () => {
@@ -134,5 +146,64 @@ describe("private API OpenAPI contract", () => {
       "testDataLabel",
     ]);
     expect(responseSchema(drafts, 200).required).toEqual(["items"]);
+  });
+
+  it("documents every security and application error exposed by private routes", () => {
+    const verification = document.paths["/api/v1/auth/otp/verifications"]?.post;
+    const me = document.paths["/api/v1/auth/me"]?.get;
+    const sessions = document.paths["/api/v1/auth/sessions"]?.get;
+    const logout = document.paths["/api/v1/auth/logout"]?.post;
+    const revokeSession = document.paths["/api/v1/auth/sessions/{sessionId}"]?.delete;
+    const account = document.paths["/api/v1/account"];
+    const organizations = document.paths["/api/v1/organizations"];
+    const selectOrganization =
+      document.paths["/api/v1/organizations/{organizationId}/select"]?.post;
+    const configuration = document.paths["/api/v1/posting/configuration"]?.get;
+    const drafts = document.paths["/api/v1/listing-drafts"];
+    const draft = document.paths["/api/v1/listing-drafts/{id}"];
+    const submit = document.paths["/api/v1/listing-drafts/{id}/submit"]?.post;
+    const sellerListings = document.paths["/api/v1/seller/listings"]?.get;
+    const sellerListing = document.paths["/api/v1/seller/listings/{id}"]?.get;
+    if (
+      !verification ||
+      !me ||
+      !sessions ||
+      !logout ||
+      !revokeSession ||
+      !account?.get ||
+      !account.patch ||
+      !organizations?.get ||
+      !organizations.post ||
+      !selectOrganization ||
+      !configuration ||
+      !drafts?.get ||
+      !drafts.post ||
+      !draft?.get ||
+      !draft.patch ||
+      !submit ||
+      !sellerListings ||
+      !sellerListing
+    ) {
+      throw new Error("Missing private operation");
+    }
+
+    expectErrorStatuses(verification, [400, 401, 404, 409, 410, 429, 503]);
+    expectErrorStatuses(me, [401]);
+    expectErrorStatuses(sessions, [401]);
+    expectErrorStatuses(logout, [401, 403]);
+    expectErrorStatuses(revokeSession, [401, 403]);
+    expectErrorStatuses(account.get, [401]);
+    expectErrorStatuses(account.patch, [400, 401, 403]);
+    expectErrorStatuses(organizations.get, [401]);
+    expectErrorStatuses(organizations.post, [400, 401, 403]);
+    expectErrorStatuses(selectOrganization, [401, 403]);
+    expectErrorStatuses(configuration, [401]);
+    expectErrorStatuses(drafts.get, [401]);
+    expectErrorStatuses(drafts.post, [400, 401, 403, 404, 409]);
+    expectErrorStatuses(draft.get, [401, 404]);
+    expectErrorStatuses(draft.patch, [400, 401, 403, 404, 409]);
+    expectErrorStatuses(submit, [400, 401, 403, 404, 409]);
+    expectErrorStatuses(sellerListings, [401]);
+    expectErrorStatuses(sellerListing, [401, 404]);
   });
 });

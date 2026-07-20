@@ -13,14 +13,17 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import {
+  ApiBadRequestResponse,
   ApiBody,
   ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiHeader,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
 
 import { type AuthenticatedRequest } from "../auth/auth.types.js";
@@ -37,6 +40,7 @@ import { ListingDraftsService } from "./listing-drafts.service.js";
 @Controller()
 @ApiTags("guided posting")
 @ApiCookieAuth("kb_session")
+@ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
 export class ListingDraftsController {
   constructor(
     @Inject(ListingDraftsService) private readonly listingDraftsService: ListingDraftsService,
@@ -75,6 +79,9 @@ export class ListingDraftsController {
     description: "The idempotency key was reused with another payload.",
     schema: apiErrorEnvelopeSchema,
   })
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiNotFoundResponse({ schema: apiErrorEnvelopeSchema })
   @UseGuards(SessionGuard, CsrfGuard)
   create(
     @Req() request: AuthenticatedRequest,
@@ -135,6 +142,8 @@ export class ListingDraftsController {
     description: "The expected version is stale or the draft is read-only.",
     schema: apiErrorEnvelopeSchema,
   })
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
   @ApiNotFoundResponse({
     description: "The draft is absent or inaccessible.",
     schema: apiErrorEnvelopeSchema,
@@ -164,6 +173,8 @@ export class ListingDraftsController {
     description: "The version or idempotency payload conflicts.",
     schema: apiErrorEnvelopeSchema,
   })
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
   @ApiNotFoundResponse({
     description: "The draft is absent or inaccessible.",
     schema: apiErrorEnvelopeSchema,

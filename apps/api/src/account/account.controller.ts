@@ -8,6 +8,7 @@ import {
   ApiHeader,
   ApiOkResponse,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
 
 import { type AuthenticatedRequest } from "../auth/auth.types.js";
@@ -24,6 +25,7 @@ import { AccountService } from "./account.service.js";
 @Controller()
 @ApiTags("account")
 @ApiCookieAuth("kb_session")
+@ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
 export class AccountController {
   constructor(@Inject(AccountService) private readonly accountService: AccountService) {}
 
@@ -57,6 +59,7 @@ export class AccountController {
   })
   @ApiOkResponse({ schema: accountResponseSchema })
   @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
   @UseGuards(SessionGuard, CsrfGuard)
   updateAccount(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
     return this.accountService.update(request.auth.user.id, body);

@@ -21,7 +21,9 @@ import {
   ApiGoneResponse,
   ApiHeader,
   ApiNoContentResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
+  ApiForbiddenResponse,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiTooManyRequestsResponse,
@@ -97,6 +99,8 @@ export class AuthController {
     schema: authStateResponseSchema,
   })
   @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiNotFoundResponse({ schema: apiErrorEnvelopeSchema })
   @ApiConflictResponse({ schema: apiErrorEnvelopeSchema })
   @ApiGoneResponse({ schema: apiErrorEnvelopeSchema })
   @ApiTooManyRequestsResponse({ schema: apiErrorEnvelopeSchema })
@@ -147,6 +151,8 @@ export class AuthController {
   @ApiHeader({ name: "origin", required: true })
   @ApiHeader({ name: "x-csrf-token", required: true })
   @ApiNoContentResponse({ description: "The current server-side session was revoked." })
+  @ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(SessionGuard, CsrfGuard)
   async logout(
@@ -164,6 +170,7 @@ export class AuthController {
     description: "Active, non-secret session metadata.",
     schema: sessionsResponseSchema,
   })
+  @ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
   @UseGuards(SessionGuard)
   sessions(@Req() request: AuthenticatedRequest) {
     return this.authService.sessions(request.auth.user.id);
@@ -174,6 +181,8 @@ export class AuthController {
   @ApiHeader({ name: "origin", required: true })
   @ApiHeader({ name: "x-csrf-token", required: true })
   @ApiNoContentResponse({ description: "The selected server-side session was revoked." })
+  @ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(SessionGuard, CsrfGuard)
   async revokeSession(
