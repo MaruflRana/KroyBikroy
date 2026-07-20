@@ -43,6 +43,11 @@ function normalizedTerms(...values: string[]): string[] {
 export function buildPublicSearchProjection(input: {
   listingId: string;
   listingVersion: number;
+  approvedSubmissionVersionId: string;
+  publicationDecisionId: string;
+  publicationVersionId: string;
+  slug: string;
+  publishedAt: Date;
   freshnessAt: Date;
   categorySchema: unknown;
   canonicalLocationIds: string[];
@@ -52,7 +57,7 @@ export function buildPublicSearchProjection(input: {
     return invalidSnapshot();
   }
   const title = textPair(input.snapshot.title);
-  textPair(input.snapshot.description);
+  const description = textPair(input.snapshot.description);
   const price = input.snapshot.price;
   const location = input.snapshot.publicLocation;
   if (
@@ -74,7 +79,17 @@ export function buildPublicSearchProjection(input: {
     input.canonicalLocationIds.some((id) => typeof id !== "string" || id.length === 0) ||
     input.canonicalLocationIds.at(-1) !== location.id ||
     typeof input.snapshot.sellerType !== "string" ||
-    !sellerTypes.has(input.snapshot.sellerType as SellerType)
+    !sellerTypes.has(input.snapshot.sellerType as SellerType) ||
+    typeof input.snapshot.imagePath !== "string" ||
+    input.snapshot.imagePath.length === 0 ||
+    input.snapshot.imagePath.length > 500 ||
+    !input.snapshot.imagePath.startsWith("/") ||
+    input.slug.length === 0 ||
+    input.slug.length > 200 ||
+    !Number.isFinite(input.publishedAt.getTime()) ||
+    !input.approvedSubmissionVersionId ||
+    !input.publicationDecisionId ||
+    !input.publicationVersionId
   ) {
     return invalidSnapshot();
   }
@@ -90,6 +105,13 @@ export function buildPublicSearchProjection(input: {
     canonicalLocationIds: [...input.canonicalLocationIds],
     titleEn: title.en,
     titleBn: title.bn,
+    descriptionEn: description.en,
+    descriptionBn: description.bn,
+    publicLocationId: location.id,
+    publicLocationEn: location.label.en,
+    publicLocationBn: location.label.bn,
+    imagePath: input.snapshot.imagePath,
+    slug: input.slug,
     normalizedTerms: normalizedTerms(title.en, title.bn),
     publicAttributes,
     priceAmountMinor: amount,
@@ -97,8 +119,12 @@ export function buildPublicSearchProjection(input: {
     pricePeriod: price.period as PricePeriod,
     sellerType: input.snapshot.sellerType as SellerType,
     freshnessAt: input.freshnessAt,
+    publishedAt: input.publishedAt,
     publicationState: "PUBLISHED" as const,
     activationVersion: input.listingVersion,
+    approvedSubmissionVersionId: input.approvedSubmissionVersionId,
+    publicationDecisionId: input.publicationDecisionId,
+    publicationVersionId: input.publicationVersionId,
     testDataClass: "DEMONSTRATION" as const,
   };
 }

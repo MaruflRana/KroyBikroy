@@ -9,6 +9,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 import { buildPublicSearchProjection } from "./listing-publication.projection.js";
+import { resolvePublicationSnapshot } from "./publication-snapshot.resolver.js";
 import { WorkerDatabaseService } from "./worker-database.service.js";
 
 interface OutboxDatabase {
@@ -93,7 +94,18 @@ export async function processListingOutboxEvent(
 
     const listing = await transaction.listing.findUnique({
       where: { id: event.listingId },
-      include: { category: true, categoryVersion: true, publicLocation: true },
+      select: {
+        id: true,
+        version: true,
+        status: true,
+        slug: true,
+        freshnessAt: true,
+        publishedAt: true,
+        approvedSubmissionVersionId: true,
+        publicationDecisionId: true,
+        publicationVersionId: true,
+        publicProjectionVersion: true,
+      },
     });
     if (!listing) {
       throw new Error("Listing lifecycle event refers to a missing listing");
@@ -117,48 +129,39 @@ export async function processListingOutboxEvent(
       ) {
         throw new Error("Publication event payload is invalid");
       }
-      const decision = await transaction.listingReviewDecision.findUnique({
-        where: { id: decisionId },
-        include: { reviewedSubmissionVersion: true },
-      });
       if (
-        decision?.decisionType !== "APPROVED" ||
-        decision.reviewedSubmissionVersionId !== reviewedSubmissionVersionId ||
-        decision.resultingListingVersionId !== resultingListingVersionId ||
-        event.aggregateId !== resultingListingVersionId ||
-        decision.reviewedSubmissionVersion.listingId !== listing.id
+        listing.publicProjectionVersion === payloadListingVersion ||
+        listing.version <= payloadListingVersion
       ) {
-        throw new Error("Publication event is not bound to its approved reviewed version");
-      }
-
-      if (listing.version === payloadListingVersion) {
-        const canonicalLocationIds = listing.publicLocationId
-          ? await activeCanonicalLocationIds(transaction, listing.publicLocationId)
-          : [];
-        const publicStateEligible =
-          listing.status === "PUBLISHED" &&
-          listing.category.active &&
-          listing.categoryVersion.active &&
-          listing.publicLocation?.active === true &&
-          canonicalLocationIds.length > 0;
-        if (!publicStateEligible) {
+        const approved = await resolvePublicationSnapshot(transaction, {
+          listing,
+          decisionId,
+          reviewedSubmissionVersionId,
+          resultingListingVersionId,
+          payloadListingVersion,
+          eventAggregateId: event.aggregateId,
+        });
+        if (!listing.publishedAt) throw new Error("Published listing is missing publication time");
+        const canonicalLocationIds = await activeCanonicalLocationIds(
+          transaction,
+          approved.publicLocationId,
+        );
+        if (canonicalLocationIds.length === 0) {
           await removeProjection(transaction, listing.id, event.id);
         } else {
           const projection = buildPublicSearchProjection({
             listingId: listing.id,
-            listingVersion: listing.version,
+            listingVersion: payloadListingVersion,
+            approvedSubmissionVersionId: reviewedSubmissionVersionId,
+            publicationDecisionId: decisionId,
+            publicationVersionId: resultingListingVersionId,
+            slug: listing.slug,
+            publishedAt: listing.publishedAt,
             freshnessAt: listing.freshnessAt,
-            categorySchema: listing.categoryVersion.publicAttributeSchema,
+            categorySchema: approved.categorySchema,
             canonicalLocationIds,
-            snapshot: decision.reviewedSubmissionVersion.snapshot,
+            snapshot: approved.snapshot,
           });
-          if (
-            projection.categoryId !== listing.categoryId ||
-            projection.categoryVersionId !== listing.categoryVersionId ||
-            projection.canonicalLocationIds.at(-1) !== listing.publicLocationId
-          ) {
-            throw new Error("Approved submission snapshot no longer matches public references");
-          }
           await transaction.listingSearchDocument.upsert({
             where: { listingId: listing.id },
             create: { listingId: listing.id, ...projection },
@@ -175,7 +178,7 @@ export async function processListingOutboxEvent(
               outcome: "SUCCEEDED",
               metadata: {
                 eventId: event.id,
-                listingVersion: listing.version,
+                listingVersion: payloadListingVersion,
                 reviewedSubmissionVersionId,
               },
             },

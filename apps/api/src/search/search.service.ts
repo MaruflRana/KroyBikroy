@@ -49,11 +49,11 @@ export class SearchService {
       publicationState: "PUBLISHED",
       category: { active: true },
       categoryVersion: { active: true },
+      publicLocation: { active: true },
       listing: {
         status: "PUBLISHED",
         publishedAt: { lte: now },
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-        publicLocation: { active: true },
       },
       ...(categoryId ? { categoryId } : {}),
       ...(input.location ? { canonicalLocationIds: { has: input.location } } : {}),
@@ -75,14 +75,22 @@ export class SearchService {
           : { freshnessAt: "desc" };
     const documents = await this.prisma.listingSearchDocument.findMany({
       where,
-      include: { listing: { include: { category: true, categoryVersion: true } } },
+      include: { listing: true, category: true, categoryVersion: true },
       orderBy,
       take: 60,
     });
-    const currentDocuments = documents.filter(
-      (document) => document.listingVersion === document.listing.version,
+    const currentDocuments = documents.filter((document) =>
+      document.listing.origin === "SEEDED"
+        ? document.listingVersion === document.listing.version
+        : document.approvedSubmissionVersionId !== null &&
+          document.publicationDecisionId !== null &&
+          document.publicationVersionId !== null &&
+          document.listingVersion === document.listing.publicProjectionVersion &&
+          document.approvedSubmissionVersionId === document.listing.approvedSubmissionVersionId &&
+          document.publicationDecisionId === document.listing.publicationDecisionId &&
+          document.publicationVersionId === document.listing.publicationVersionId,
     );
-    const items = currentDocuments.map((document) => mapPublicListing(document.listing));
+    const items = currentDocuments.map((document) => mapPublicListing(document));
     const total = items.length;
 
     return {

@@ -12,29 +12,39 @@ export class ListingsService {
 
   async getPublicBySlug(slug: string): Promise<PublicListingDto> {
     const now = new Date();
-    const listing = await this.prisma.listing.findFirst({
+    const document = await this.prisma.listingSearchDocument.findFirst({
       where: {
         slug,
-        status: "PUBLISHED",
-        publishedAt: { lte: now },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        publicationState: "PUBLISHED",
         category: { active: true },
         categoryVersion: { active: true },
         publicLocation: { active: true },
+        listing: {
+          status: "PUBLISHED",
+          publishedAt: { lte: now },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
       },
-      include: { category: true, categoryVersion: true, searchDocument: true },
+      include: { category: true, categoryVersion: true, listing: true },
     });
-    if (
-      !listing ||
-      listing.searchDocument?.publicationState !== "PUBLISHED" ||
-      listing.searchDocument.listingVersion !== listing.version
-    ) {
+    const current =
+      document?.listing.origin === "SEEDED"
+        ? document.listingVersion === document.listing.version
+        : document?.listing.status === "PUBLISHED" &&
+          document.approvedSubmissionVersionId !== null &&
+          document.publicationDecisionId !== null &&
+          document.publicationVersionId !== null &&
+          document.listingVersion === document.listing.publicProjectionVersion &&
+          document.approvedSubmissionVersionId === document.listing.approvedSubmissionVersionId &&
+          document.publicationDecisionId === document.listing.publicationDecisionId &&
+          document.publicationVersionId === document.listing.publicationVersionId;
+    if (!document || !current) {
       throw new PublicApiException(HttpStatus.NOT_FOUND, {
         code: "listing.not_found",
         messageKey: "errors.listing.notFound",
         retryable: false,
       });
     }
-    return mapPublicListing(listing);
+    return mapPublicListing(document);
   }
 }

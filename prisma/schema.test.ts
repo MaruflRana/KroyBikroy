@@ -176,8 +176,8 @@ describe("Prisma marketplace schema", () => {
     const listing = schema.match(/model Listing \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
     const decision = schema.match(/model ListingReviewDecision \{(?<body>[\s\S]*?)\n\}/u)?.groups
       ?.body;
-    const projection = schema.match(/model ListingSearchDocument \{(?<body>[\s\S]*?)\n\}/u)
-      ?.groups?.body;
+    const projection = schema.match(/model ListingSearchDocument \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
 
     expect(listing).toContain("approvedSubmissionVersionId");
     expect(listing).toContain("publicationDecisionId");

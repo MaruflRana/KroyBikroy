@@ -321,43 +321,22 @@ export class ListingReviewDecisionService {
             : input.decisionType === "REJECTED"
               ? "REJECTED"
               : "NEEDS_REVISION";
-        const listingChanged = await transaction.listing.updateMany({
-          where: {
-            id: reviewCase.listingId,
-            status: "IN_REVIEW",
-            version: reviewCase.submissionVersion.version,
-          },
-          data: {
-            status: listingStatus,
-            ...(input.decisionType === "NEEDS_REVISION" ? {} : { version: { increment: 1 } }),
-            ...(input.decisionType === "APPROVED"
-              ? { publishedAt: new Date(), freshnessAt: new Date() }
-              : {}),
-          },
-        });
-        if (listingChanged.count !== 1) {
-          return fail(
-            HttpStatus.CONFLICT,
-            "review.submission_changed",
-            "errors.review.submissionChanged",
-          );
-        }
-        const listing = await transaction.listing.findUniqueOrThrow({
-          where: { id: reviewCase.listingId },
-        });
-
         let resultingListingVersionId: string | null = null;
+        const resultingListingVersion =
+          input.decisionType === "NEEDS_REVISION"
+            ? reviewCase.submissionVersion.version
+            : reviewCase.submissionVersion.version + 1;
         if (input.decisionType !== "NEEDS_REVISION") {
           resultingListingVersionId = randomUUID();
           await transaction.listingVersion.create({
             data: {
               id: resultingListingVersionId,
-              listingId: listing.id,
-              version: listing.version,
+              listingId: reviewCase.listingId,
+              version: resultingListingVersion,
               kind: input.decisionType === "APPROVED" ? "REVIEW_APPROVAL" : "REVIEW_REJECTION",
-              categoryVersionId: listing.categoryVersionId,
+              categoryVersionId: reviewCase.listing.categoryVersionId,
               snapshot: versionSnapshot(reviewCase.submissionVersion.snapshot, {
-                version: listing.version,
+                version: resultingListingVersion,
                 status: listingStatus as "REJECTED" | "PUBLISHED",
                 reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
                 reasonCode: governed.reasonCode,
@@ -371,6 +350,7 @@ export class ListingReviewDecisionService {
         await transaction.listingReviewDecision.create({
           data: {
             id: decisionId,
+            listingId: reviewCase.listingId,
             caseId,
             reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
             decisionType: input.decisionType,
@@ -384,6 +364,40 @@ export class ListingReviewDecisionService {
             policyVersion: `listing-publication-checklist:${reason.version}`,
             resultingListingVersionId,
           },
+        });
+
+        const listingChanged = await transaction.listing.updateMany({
+          where: {
+            id: reviewCase.listingId,
+            status: "IN_REVIEW",
+            version: reviewCase.submissionVersion.version,
+          },
+          data: {
+            status: listingStatus,
+            ...(input.decisionType === "NEEDS_REVISION"
+              ? {}
+              : { version: resultingListingVersion }),
+            ...(input.decisionType === "APPROVED"
+              ? {
+                  publishedAt: new Date(),
+                  freshnessAt: new Date(),
+                  approvedSubmissionVersionId: input.reviewedSubmissionVersionId,
+                  publicationDecisionId: decisionId,
+                  publicationVersionId: resultingListingVersionId,
+                  publicProjectionVersion: resultingListingVersion,
+                }
+              : {}),
+          },
+        });
+        if (listingChanged.count !== 1) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.submission_changed",
+            "errors.review.submissionChanged",
+          );
+        }
+        const listing = await transaction.listing.findUniqueOrThrow({
+          where: { id: reviewCase.listingId },
         });
 
         if (input.decisionType !== "APPROVED") {
