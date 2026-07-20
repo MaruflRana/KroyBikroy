@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ListingDraftDto, Locale, PostingConfigurationDto } from "@kroybikroy/contracts";
@@ -10,6 +10,7 @@ import { Money } from "@kroybikroy/ui";
 
 import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
 import { privateCopy } from "../lib/private-copy";
+import { signInHref } from "../lib/return-to";
 
 const intentLabels = {
   en: { BUY: "Sell", RENT: "Offer for rent", SERVICE: "Offer a service", JOB: "Post a job" },
@@ -46,9 +47,12 @@ function loading(locale: Locale) {
 
 function usePrivateRoute(locale: Locale) {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   return (error: unknown) => {
     if (error instanceof PrivateApiError && error.status === 401) {
-      router.replace(`/sign-in?lang=${locale}`);
+      const query = searchParams.toString();
+      router.replace(signInHref(locale, `${pathname}${query ? `?${query}` : ""}`));
       return true;
     }
     return false;
@@ -122,6 +126,7 @@ export function NewDraftClient({ locale }: { locale: Locale }) {
   const [intent, setIntent] = useState<"BUY" | "RENT" | "SERVICE" | "JOB" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const createCommand = useRef<{ signature: string; key: string } | null>(null);
 
   useEffect(() => {
     void privateApi<PostingConfigurationDto>("/posting/configuration")
@@ -131,12 +136,16 @@ export function NewDraftClient({ locale }: { locale: Locale }) {
 
   async function chooseCategory(categoryId: string) {
     if (!intent) return;
+    const signature = JSON.stringify({ intent, categoryId });
+    if (createCommand.current?.signature !== signature) {
+      createCommand.current = { signature, key: idempotencyKey() };
+    }
     setBusy(true);
     setError("");
     try {
       const draft = await privateApi<ListingDraftDto>("/listing-drafts", {
         method: "POST",
-        headers: { "idempotency-key": idempotencyKey() },
+        headers: { "idempotency-key": createCommand.current.key },
         body: JSON.stringify({ intent, categoryId }),
       });
       router.push(`/post/${draft.id}?lang=${locale}`);
@@ -249,9 +258,9 @@ function savePayload(form: DraftForm, draft: ListingDraftDto) {
     titleBn: form.titleBn,
     descriptionEn: form.descriptionEn,
     descriptionBn: form.descriptionBn,
-    ...(form.priceTaka ? { priceAmountMinor: Math.round(Number(form.priceTaka) * 100) } : {}),
-    pricePeriod: form.pricePeriod,
-    ...(form.publicLocationId ? { publicLocationId: form.publicLocationId } : {}),
+    priceAmountMinor: form.priceTaka ? Math.round(Number(form.priceTaka) * 100) : null,
+    pricePeriod: form.priceTaka ? form.pricePeriod : null,
+    publicLocationId: form.publicLocationId || null,
     publicAttributes: attributes,
   };
 }
@@ -267,6 +276,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error" | "conflict">("saved");
   const lastSaved = useRef("");
   const saving = useRef(false);
+  const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
 
   async function load() {
     try {
@@ -294,31 +304,37 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }, [draftId]);
 
   async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
-    if (!draft || saving.current) return null;
+    if (!draft) return null;
+    if (saving.current) return pendingSave.current;
     const payload = savePayload(currentForm, draft);
     const serialized = JSON.stringify(payload);
     if (serialized === lastSaved.current) return draft;
     saving.current = true;
     setSaveState("saving");
-    try {
-      const saved = await privateApi<ListingDraftDto>(
-        `/listing-drafts/${encodeURIComponent(draft.id)}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({ expectedVersion: draft.version, ...payload }),
-        },
-      );
-      lastSaved.current = serialized;
-      setDraft(saved);
-      setSaveState("saved");
-      return saved;
-    } catch (caught) {
-      if (caught instanceof PrivateApiError && caught.status === 409) setSaveState("conflict");
-      else if (!handlePrivateError(caught)) setSaveState("error");
-      return null;
-    } finally {
-      saving.current = false;
-    }
+    const operation = (async () => {
+      try {
+        const saved = await privateApi<ListingDraftDto>(
+          `/listing-drafts/${encodeURIComponent(draft.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ expectedVersion: draft.version, ...payload }),
+          },
+        );
+        lastSaved.current = serialized;
+        setDraft(saved);
+        setSaveState("saved");
+        return saved;
+      } catch (caught) {
+        if (caught instanceof PrivateApiError && caught.status === 409) setSaveState("conflict");
+        else if (!handlePrivateError(caught)) setSaveState("error");
+        return null;
+      } finally {
+        saving.current = false;
+        pendingSave.current = null;
+      }
+    })();
+    pendingSave.current = operation;
+    return operation;
   }
 
   useEffect(() => {
@@ -329,6 +345,15 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     const timer = setTimeout(() => void persist(form), 700);
     return () => clearTimeout(timer);
   }, [form, draft?.version]);
+
+  useEffect(() => {
+    if (!form || !draft || JSON.stringify(savePayload(form, draft)) === lastSaved.current) return;
+    const protectUnsavedWork = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", protectUnsavedWork);
+    return () => window.removeEventListener("beforeunload", protectUnsavedWork);
+  }, [form, draft]);
 
   function updateAttribute(fieldId: string, value: string | boolean) {
     setForm((current) =>
@@ -344,6 +369,13 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     if (saved || JSON.stringify(savePayload(form, draft)) === lastSaved.current) {
       router.push(`/post/${draftId}/preview?lang=${locale}`);
     }
+  }
+
+  async function leaveAndResumeLater() {
+    if (!form || !draft) return;
+    const serialized = JSON.stringify(savePayload(form, draft));
+    const saved = await persist(form);
+    if (saved || serialized === lastSaved.current) router.push(`/post?lang=${locale}`);
   }
 
   if (!draft || !form || !configuration) return loading(locale);
@@ -450,7 +482,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
                     <option value="">—</option>
                     {field.allowedValues.map((value) => (
                       <option key={value} value={value}>
-                        {value}
+                        {field.allowedValueLabels?.[value]?.[locale] ?? value}
                       </option>
                     ))}
                   </select>
@@ -467,6 +499,8 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
                   <input
                     min={field.minimum}
                     max={field.maximum}
+                    minLength={field.minLength}
+                    maxLength={field.maxLength}
                     onChange={(event) => updateAttribute(field.id, event.target.value)}
                     type={field.type === "number" ? "number" : "text"}
                     value={String(form.publicAttributes[field.id] ?? "")}
@@ -512,9 +546,9 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
             {t.back}
           </button>
         ) : (
-          <Link className="text-action" href={`/post?lang=${locale}`}>
+          <button className="text-action" onClick={() => void leaveAndResumeLater()} type="button">
             {locale === "bn" ? "পরে চালিয়ে যাব" : "Leave and resume later"}
-          </Link>
+          </button>
         )}
         <button
           className="primary-action"
@@ -544,6 +578,7 @@ export function DraftPreviewClient({
   const [draft, setDraft] = useState<ListingDraftDto | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitCommand = useRef<{ version: number; key: string } | null>(null);
 
   useEffect(() => {
     void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
@@ -553,12 +588,15 @@ export function DraftPreviewClient({
 
   async function submit() {
     if (!draft) return;
+    if (submitCommand.current?.version !== draft.version) {
+      submitCommand.current = { version: draft.version, key: idempotencyKey() };
+    }
     setBusy(true);
     setError("");
     try {
       await privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draft.id)}/submit`, {
         method: "POST",
-        headers: { "idempotency-key": idempotencyKey() },
+        headers: { "idempotency-key": submitCommand.current.key },
         body: JSON.stringify({ expectedVersion: draft.version }),
       });
       router.replace(`/post/${draft.id}/submitted?lang=${locale}`);
@@ -624,7 +662,9 @@ export function DraftPreviewClient({
                         : locale === "bn"
                           ? "না"
                           : "No"
-                      : value}
+                      : typeof value === "string"
+                        ? (field?.allowedValueLabels?.[value]?.[locale] ?? value)
+                        : value}
                   </dd>
                 </div>
               );
@@ -667,13 +707,21 @@ export function DraftPreviewClient({
 
 export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: string }) {
   const t = privateCopy[locale];
+  const router = useRouter();
   const handlePrivateError = usePrivateRoute(locale);
   const [draft, setDraft] = useState<ListingDraftDto | null>(null);
   useEffect(() => {
     void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
-      .then(setDraft)
+      .then((loaded) => {
+        if (loaded.status !== "SUBMITTED") {
+          router.replace(`/post/${encodeURIComponent(draftId)}?lang=${locale}`);
+          return;
+        }
+        setDraft(loaded);
+      })
       .catch(handlePrivateError);
   }, [draftId]);
+  if (!draft) return loading(locale);
   return (
     <section className="private-card outcome-card">
       <span className="demo-label">{t.demo}</span>
@@ -683,12 +731,10 @@ export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: 
       </div>
       <h1>{t.submitted}</h1>
       <p>{t.submittedBody}</p>
-      {draft ? (
-        <p>
-          <strong>{draft.title[locale] || draft.title.en || draft.category.label[locale]}</strong> ·{" "}
-          {statusLabels[locale][draft.status]}
-        </p>
-      ) : null}
+      <p>
+        <strong>{draft.title[locale] || draft.title.en || draft.category.label[locale]}</strong> ·{" "}
+        {statusLabels[locale][draft.status]}
+      </p>
       <div className="action-row">
         <Link className="primary-action" href={`/seller/listings?lang=${locale}`}>
           {t.myListings}

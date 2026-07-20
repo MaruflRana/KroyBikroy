@@ -8,6 +8,7 @@ import type { Locale } from "@kroybikroy/contracts";
 
 import { privateApi, PrivateApiError } from "../lib/private-api";
 import { privateCopy } from "../lib/private-copy";
+import { safeReturnTo, signInHref } from "../lib/return-to";
 
 interface AccountSummary {
   id: string;
@@ -39,7 +40,7 @@ function AuthFrame({ locale, children }: { locale: Locale; children: React.React
   );
 }
 
-export function SignInClient({ locale }: { locale: Locale }) {
+export function SignInClient({ locale, returnTo }: { locale: Locale; returnTo: string | null }) {
   const t = privateCopy[locale];
   const router = useRouter();
   const [phone, setPhone] = useState("");
@@ -56,7 +57,9 @@ export function SignInClient({ locale }: { locale: Locale }) {
         body: JSON.stringify({ phone }),
       });
       router.push(
-        `/verify-phone?challenge=${encodeURIComponent(response.challengeId)}&lang=${locale}`,
+        `/verify-phone?challenge=${encodeURIComponent(response.challengeId)}&lang=${locale}${
+          returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""
+        }`,
       );
     } catch (caught) {
       setError(readableError(caught, locale));
@@ -102,9 +105,11 @@ export function SignInClient({ locale }: { locale: Locale }) {
 export function VerifyPhoneClient({
   locale,
   challengeId,
+  returnTo,
 }: {
   locale: Locale;
   challengeId: string;
+  returnTo: string | null;
 }) {
   const t = privateCopy[locale];
   const router = useRouter();
@@ -122,7 +127,11 @@ export function VerifyPhoneClient({
         body: JSON.stringify({ challengeId, code }),
       });
       router.replace(
-        response.account.onboardingComplete ? `/post?lang=${locale}` : `/onboarding?lang=${locale}`,
+        response.account.onboardingComplete
+          ? (safeReturnTo(returnTo) ?? `/post?lang=${locale}`)
+          : `/onboarding?lang=${locale}${
+              returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""
+            }`,
       );
     } catch (caught) {
       setError(readableError(caught, locale));
@@ -164,7 +173,13 @@ export function VerifyPhoneClient({
   );
 }
 
-export function OnboardingClient({ locale }: { locale: Locale }) {
+export function OnboardingClient({
+  locale,
+  returnTo,
+}: {
+  locale: Locale;
+  returnTo: string | null;
+}) {
   const t = privateCopy[locale];
   const router = useRouter();
   const [name, setName] = useState("");
@@ -178,7 +193,7 @@ export function OnboardingClient({ locale }: { locale: Locale }) {
   useEffect(() => {
     void privateApi<{ account: AccountSummary }>("/auth/me").catch((caught: unknown) => {
       if (caught instanceof PrivateApiError && caught.status === 401)
-        router.replace(`/sign-in?lang=${locale}`);
+        router.replace(signInHref(locale, returnTo));
     });
   }, [locale, router]);
 
@@ -201,7 +216,10 @@ export function OnboardingClient({ locale }: { locale: Locale }) {
           body: JSON.stringify({ name: organization }),
         });
       }
-      router.replace(path === "INDIVIDUAL" ? `/account?lang=${locale}` : `/post?lang=${locale}`);
+      router.replace(
+        safeReturnTo(returnTo) ??
+          (path === "INDIVIDUAL" ? `/account?lang=${locale}` : `/post?lang=${locale}`),
+      );
     } catch (caught) {
       setError(readableError(caught, locale));
     } finally {
@@ -275,7 +293,7 @@ export function AccountClient({ locale }: { locale: Locale }) {
   useEffect(() => {
     void privateApi<{ account: AccountSummary }>("/account")
       .then((response) => setAccount(response.account))
-      .catch(() => router.replace(`/sign-in?lang=${locale}`));
+      .catch(() => router.replace(signInHref(locale, `/account?lang=${locale}`)));
   }, [locale, router]);
 
   async function signOut() {
@@ -344,7 +362,7 @@ export function SecurityClient({ locale }: { locale: Locale }) {
       setCurrentId(me.session.id);
       setSessions(response.items);
     } catch {
-      router.replace(`/sign-in?lang=${locale}`);
+      router.replace(signInHref(locale, `/account/security?lang=${locale}`));
     }
   }
 
@@ -354,7 +372,7 @@ export function SecurityClient({ locale }: { locale: Locale }) {
 
   async function revoke(id: string) {
     await privateApi<undefined>(`/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
-    if (id === currentId) router.replace(`/sign-in?lang=${locale}`);
+    if (id === currentId) router.replace(signInHref(locale, `/account/security?lang=${locale}`));
     else await load();
   }
 

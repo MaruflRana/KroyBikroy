@@ -12,6 +12,7 @@ test.describe("authenticated seller journey", () => {
   test("signs in, resumes an autosaved property-rent draft, previews, and submits it privately", async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
     const unique = Date.now() % 1_000_000;
     const title = `Synthetic acceptance apartment ${unique}`;
@@ -30,13 +31,26 @@ test.describe("authenticated seller journey", () => {
     await page.getByText("Individual seller", { exact: true }).click();
     await page.getByRole("button", { name: "Complete onboarding" }).click();
 
-    await expect(page).toHaveURL(/\/post\?/);
+    await expect(page).toHaveURL(/\/post\?/, { timeout: 30_000 });
     await page.getByRole("link", { name: "Create a listing draft" }).click();
     await page.getByRole("button", { name: "Offer for rent" }).click();
     await page.getByRole("button", { name: /Residential property rent/ }).click();
 
+    await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible({
+      timeout: 30_000,
+    });
+    const editorUrl = new URL(page.url());
+    await page.goto(`${editorUrl.pathname}/submitted?lang=en`);
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
     await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
     await page.getByLabel("Title (English)").fill(title);
+    await page.getByRole("button", { name: "Leave and resume later" }).click();
+    await expect(page).toHaveURL(/\/post\?/);
+    await expect(page.getByText(title)).toBeVisible();
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Title (English)")).toHaveValue(title);
     await page
       .getByLabel("Description (English)")
       .fill("A complete synthetic browser listing used only for the acceptance journey.");
