@@ -218,7 +218,7 @@ describe("operations listing review API", () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it("orders the bounded review queue newest first", async () => {
+  it("paginates the review queue newest first with a stable ID tie-breaker", async () => {
     const older = await submitListing(435);
     const newer = await submitListing(436);
     const actor = await reviewer(437);
@@ -231,12 +231,50 @@ describe("operations listing review API", () => {
       data: { createdAt: new Date("2100-01-01T00:00:00.000Z") },
     });
 
-    const queue = await request(app.getHttpServer())
-      .get("/api/v1/ops/listing-reviews?status=QUEUED")
+    const firstPage = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?status=QUEUED&limit=1")
       .set("Cookie", actor.headers.Cookie)
       .expect(200);
-    const ids = queue.body.items.map(({ id }: { id: string }) => id);
-    expect(ids.indexOf(newer.reviewCase.id)).toBeLessThan(ids.indexOf(older.reviewCase.id));
+    expect(firstPage.body).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+    expect(firstPage.body.items).toHaveLength(1);
+    expect(firstPage.body.items[0].id).toBe(newer.reviewCase.id);
+
+    const secondPage = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews")
+      .query({ status: "QUEUED", limit: 1, cursor: firstPage.body.nextCursor })
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    expect(secondPage.body.items).toHaveLength(1);
+    expect(secondPage.body.items[0].id).toBe(older.reviewCase.id);
+    expect(secondPage.body.items[0].id).not.toBe(firstPage.body.items[0].id);
+  });
+
+  it("rejects invalid limits, malformed cursors, and cursor/filter mismatches", async () => {
+    await submitListing(441);
+    const actor = await reviewer(442);
+
+    const overMaximum = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?limit=101")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(400);
+    expect(overMaximum.body.error.code).toBe("review.limit_invalid");
+
+    const malformed = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?cursor=not-an-opaque-cursor")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(400);
+    expect(malformed.body.error.code).toBe("review.cursor_invalid");
+
+    const queued = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?status=QUEUED&limit=1")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    const mismatch = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews")
+      .query({ status: "APPROVED", limit: 1, cursor: queued.body.nextCursor })
+      .set("Cookie", actor.headers.Cookie)
+      .expect(400);
+    expect(mismatch.body.error.code).toBe("review.cursor_filter_mismatch");
   });
 
   it("rejects submission when the exact pinned category version is inactive", async () => {
@@ -948,12 +986,57 @@ describe("operations listing review API", () => {
       /reviewerId|reviewCaseId|ownerUserId|internalNote/iu,
     );
 
+    await prisma.listing.update({
+      where: { id: review.listingId },
+      data: {
+        titleEn: "MUTATED CURRENT TITLE",
+        titleBn: "MUTATED CURRENT TITLE BN",
+        descriptionEn: "MUTATED CURRENT DESCRIPTION",
+        descriptionBn: "MUTATED CURRENT DESCRIPTION BN",
+        priceAmountMinor: 999_999_999n,
+        publicLocationId: "loc-mirpur",
+        publicLocationEn: "Mutated current location",
+        publicLocationBn: "Mutated current location BN",
+        publicAttributes: {
+          propertyType: "House",
+          bedrooms: 19,
+          bathrooms: 19,
+          sizeSqft: 9999,
+        },
+      },
+    });
+    const detailAfterCurrentMutation = await request(app.getHttpServer())
+      .get(`/api/v1/listings/${listing.slug}`)
+      .expect(200);
+    expect(detailAfterCurrentMutation.body).toMatchObject({
+      title: { en: listing.titleEn, bn: listing.titleBn },
+      description: { en: listing.descriptionEn, bn: listing.descriptionBn },
+      price: { amountMinor: Number(listing.priceAmountMinor) },
+      publicLocation: {
+        id: listing.publicLocationId,
+        label: { en: listing.publicLocationEn, bn: listing.publicLocationBn },
+      },
+      publicAttributes: listing.publicAttributes,
+    });
+    expect(JSON.stringify(detailAfterCurrentMutation.body)).not.toMatch(
+      /MUTATED CURRENT|reviewer|internalNote|reason|audit|idempotency|outbox|session|phone|exact/iu,
+    );
+
     const search = await request(app.getHttpServer())
       .get("/api/v1/search")
       .query({ q: listing.titleEn })
       .expect(200);
     expect(search.body.items).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: review.listingId })]),
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: review.listingId,
+          title: { en: listing.titleEn, bn: listing.titleBn },
+          description: { en: listing.descriptionEn, bn: listing.descriptionBn },
+          price: expect.objectContaining({ amountMinor: Number(listing.priceAmountMinor) }),
+          publicLocation: expect.objectContaining({ id: listing.publicLocationId }),
+          publicAttributes: listing.publicAttributes,
+        }),
+      ]),
     );
     const parentLocationSearch = await request(app.getHttpServer())
       .get("/api/v1/search")

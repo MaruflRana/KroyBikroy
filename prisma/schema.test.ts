@@ -33,6 +33,13 @@ describe("Prisma marketplace schema", () => {
     "20260720143000_backfill_submitted_review_cases",
     "migration.sql",
   );
+  const slice31HardeningMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260720183000_slice_3_1_publication_bindings",
+    "migration.sql",
+  );
 
   it("uses typed common listing fields and governed JSON attributes", () => {
     const schema = readFileSync(schemaPath, "utf8");
@@ -161,6 +168,40 @@ describe("Prisma marketplace schema", () => {
     expect(migration).toMatch(/listing\."origin" = 'USER_CREATED'/u);
     expect(migration).toMatch(/REVIEW_CASE_CREATED/u);
     expect(migration).toMatch(/SLICE_3_UPGRADE_BACKFILL/u);
+    expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
+  });
+
+  it("models exact publication bindings and snapshot-complete public projections", () => {
+    const schema = readFileSync(schemaPath, "utf8");
+    const listing = schema.match(/model Listing \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const decision = schema.match(/model ListingReviewDecision \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+    const projection = schema.match(/model ListingSearchDocument \{(?<body>[\s\S]*?)\n\}/u)
+      ?.groups?.body;
+
+    expect(listing).toContain("approvedSubmissionVersionId");
+    expect(listing).toContain("publicationDecisionId");
+    expect(listing).toContain("publicationVersionId");
+    expect(listing).toContain("publicProjectionVersion");
+    expect(decision).toContain("listingId");
+    expect(projection).toContain("approvedSubmissionVersionId");
+    expect(projection).toContain("publicationDecisionId");
+    expect(projection).toContain("publicationVersionId");
+    expect(projection).toContain("descriptionEn");
+    expect(projection).toContain("publicLocationEn");
+    expect(projection).toContain("imagePath");
+  });
+
+  it("adds reviewed composite constraints in one non-destructive hardening migration", () => {
+    const migration = readFileSync(slice31HardeningMigrationPath, "utf8");
+
+    expect(migration).toMatch(/ListingReviewCase_submissionVersionId_listingId_fkey/u);
+    expect(migration).toMatch(
+      /ListingReviewDecision_caseId_reviewedSubmissionVersionId_listingId_fkey/u,
+    );
+    expect(migration).toMatch(/ListingReviewDecision_resultingListingVersionId_listingId_fkey/u);
+    expect(migration).toMatch(/Listing_publication_binding_fkey/u);
+    expect(migration).toMatch(/ListingSearchDocument_publication_binding_fkey/u);
     expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
   });
 });

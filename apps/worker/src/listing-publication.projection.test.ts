@@ -66,12 +66,19 @@ describe("approved listing public projection", () => {
       ],
       titleEn: "Synthetic apartment",
       titleBn: "সিনথেটিক অ্যাপার্টমেন্ট",
+      descriptionEn: "Public description",
+      descriptionBn: expect.any(String),
+      publicLocationId: "loc-uttara",
+      publicLocationEn: "Uttara",
+      publicLocationBn: expect.any(String),
+      imagePath: "/demo/property-rent.svg",
       normalizedTerms: expect.arrayContaining(["synthetic", "apartment"]),
       publicAttributes: { bedrooms: 2 },
       priceAmountMinor: 2300000n,
       currency: "BDT",
       pricePeriod: "MONTH",
-      sellerType: "INDIVIDUAL",
+        sellerType: "INDIVIDUAL",
+        imagePath: "/demo/property-rent.svg",
       freshnessAt: new Date("2026-07-20T06:00:00.000Z"),
       publicationState: "PUBLISHED",
       activationVersion: 4,
@@ -81,7 +88,7 @@ describe("approved listing public projection", () => {
       JSON.stringify(projection, (_, value) =>
         typeof value === "bigint" ? value.toString() : value,
       ),
-    ).not.toMatch(/owner|reviewer|internalNote|description/iu);
+    ).not.toMatch(/owner|reviewer|internalNote|reason|audit|session|phone|exact/iu);
   });
 
   it("rejects a snapshot for another listing or an incomplete public shape", () => {
