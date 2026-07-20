@@ -1,0 +1,203 @@
+import { expect, test, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const acceptanceCode = process.env.ACCEPTANCE_OTP_CODE;
+const execFileAsync = promisify(execFile);
+
+async function signIn(page: Page, phone: string, returnTo?: string) {
+  await page.goto(`/sign-in?lang=en${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
+  await page.getByLabel("Bangladesh mobile number").fill(phone);
+  await Promise.all([
+    page.waitForURL(/\/verify-phone/),
+    page.getByRole("button", { name: "Send verification code" }).click(),
+  ]);
+  await page.getByLabel("Verification code").fill(acceptanceCode ?? "");
+  await page.getByRole("button", { name: "Continue" }).click();
+}
+
+async function createAndSubmit(page: Page, title: string) {
+  await page.goto("/post/new?lang=en");
+  await page.getByRole("button", { name: "Offer for rent" }).click();
+  await page.getByRole("button", { name: /Residential property rent/ }).click();
+  await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
+  const draftId = new URL(page.url()).pathname.split("/").at(-1);
+  if (!draftId) throw new Error("Draft route did not contain an ID.");
+  await page.getByLabel("Title (English)").fill(title);
+  await page
+    .getByLabel("Description (English)")
+    .fill("A complete synthetic listing for controlled publication browser acceptance.");
+  await page.getByLabel("Price (BDT)").fill("28000");
+  await page.getByLabel("Price period").selectOption("MONTH");
+  await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");
+  await page.getByLabel(/Bedrooms/).fill("2");
+  await page.getByLabel(/Bathrooms/).fill("1");
+  await page.getByLabel(/Size Sqft/).fill("900");
+  await expect(page.getByText("All changes saved")).toBeVisible();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByLabel("Canonical public location").selectOption("loc-uttara");
+  await expect(page.getByText("All changes saved")).toBeVisible();
+  await page.getByRole("button", { name: "Preview listing" }).click();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  await page.getByRole("button", { name: "Submit for review" }).click();
+  await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
+  return draftId;
+}
+
+async function openQueuedCase(page: Page, title: string) {
+  await page.goto("/ops/listing-reviews");
+  await expect(page.getByRole("heading", { name: "Listing review queue" })).toBeVisible();
+  const row = page.getByRole("row").filter({ hasText: title });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("link", { name: "Open exact snapshot" }).click();
+  await expect(page.getByRole("heading", { name: /Exact submitted snapshot/ })).toBeVisible();
+}
+
+async function claimAndStart(page: Page) {
+  await page.getByRole("button", { name: "Claim case" }).click();
+  await expect(page.getByText("Assigned to you", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Start review" }).click();
+  await expect(page.getByRole("heading", { name: "Governed decision" })).toBeVisible();
+}
+
+test.describe("controlled listing publication", () => {
+  test.skip(
+    ({ isMobile }) => isMobile,
+    "The complete cross-role journey runs in desktop Chromium.",
+  );
+
+  test("requests revision, approves the resubmission, projects it publicly, and keeps rejection private", async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(240_000);
+    if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
+    const unique = Date.now() % 1_000_000;
+    const sellerPhone = `01708${unique.toString().padStart(6, "0").slice(-6)}`;
+    const title = `Synthetic controlled publication ${unique}`;
+
+    await signIn(page, sellerPhone);
+    await expect(page).toHaveURL(/\/onboarding/);
+    await page.getByLabel("Display name").fill("Synthetic controlled-publication seller");
+    await page.getByText("Individual seller", { exact: true }).click();
+    await page.getByRole("button", { name: "Complete onboarding" }).click();
+    await page.goto("/ops/listing-reviews");
+    await expect(page.getByRole("alert")).toContainText("review.role_required");
+    const listingId = await createAndSubmit(page, title);
+
+    const reviewerContext = await browser.newContext();
+    const reviewerPage = await reviewerContext.newPage();
+    await signIn(reviewerPage, "01700000301", "/ops/listing-reviews");
+    await expect(reviewerPage).toHaveURL(/\/ops\/listing-reviews/);
+    await openQueuedCase(reviewerPage, title);
+    await claimAndStart(reviewerPage);
+    await reviewerPage.getByLabel("Outcome").selectOption("NEEDS_REVISION");
+    await reviewerPage.getByLabel("Governed reason").selectOption("INCOMPLETE_REQUIRED_FACTS");
+    await expect(
+      reviewerPage.getByText("Required facts need completion", { exact: true }),
+    ).toBeVisible();
+    await reviewerPage.getByLabel(/I confirm this decision/).check();
+    await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
+    await expect(reviewerPage.getByText("NEEDS_REVISION", { exact: true })).toBeVisible();
+
+    await page.goto(`/seller/listings/${listingId}?lang=en`);
+    await expect(page.getByText("Revision requested", { exact: false })).toBeVisible();
+    await expect(page.getByText("Required facts need completion", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Edit listing" }).click();
+    await page
+      .getByLabel("Description (English)")
+      .fill(
+        "A revised complete synthetic listing that addresses the governed publication request.",
+      );
+    await expect(page.getByText("All changes saved")).toBeVisible();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Preview listing" }).click();
+    await page.getByRole("button", { name: "Resubmit revised listing" }).click();
+    await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
+
+    await openQueuedCase(reviewerPage, title);
+    await expect(reviewerPage.getByText("Cycle 2", { exact: false })).toBeVisible();
+    await claimAndStart(reviewerPage);
+    await reviewerPage.getByLabel("Outcome").selectOption("APPROVED");
+    await reviewerPage.getByLabel("Governed reason").selectOption("REVIEW_CHECKLIST_COMPLETED");
+    await reviewerPage.getByLabel(/I confirm this decision/).check();
+    await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
+    await expect(reviewerPage.getByText("APPROVED", { exact: true })).toBeVisible();
+
+    await page.goto(`/seller/listings/${listingId}?lang=en`);
+    await expect(
+      page.getByText("Approved — preparing public listing", { exact: true }),
+    ).toBeVisible();
+    await execFileAsync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
+      "tsx",
+      "scripts/process-listing-publication.ts",
+      listingId,
+    ]);
+    await expect(page.getByText("Published", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("link", { name: "View public listing" }).click();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await page.goto(`/search?q=${encodeURIComponent(unique)}&lang=en`);
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+
+    const rejectedTitle = `Synthetic controlled rejection ${unique}`;
+    const rejectedId = await createAndSubmit(page, rejectedTitle);
+    await openQueuedCase(reviewerPage, rejectedTitle);
+    await claimAndStart(reviewerPage);
+    await reviewerPage.getByLabel("Outcome").selectOption("REJECTED");
+    await reviewerPage.getByLabel("Governed reason").selectOption("UNSUPPORTED_LISTING");
+    await reviewerPage
+      .getByLabel("Restricted internal note")
+      .fill("Restricted synthetic rejection context.");
+    await reviewerPage.getByLabel(/I confirm this decision/).check();
+    await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
+    await page.goto(`/seller/listings/${rejectedId}?lang=en`);
+    await expect(
+      page.getByText("This listing is not supported in the current marketplace scope"),
+    ).toBeVisible();
+    await expect(page.getByText("Appeals are not available in this slice.")).toBeVisible();
+    await page.goto(`/search?q=${encodeURIComponent(rejectedTitle)}&lang=en`);
+    await expect(page.getByRole("heading", { name: rejectedTitle })).toHaveCount(0);
+
+    await reviewerContext.close();
+  });
+});
+
+test("mobile seller status works and operations controls stay read-only", async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "This security presentation check runs in the mobile project.");
+  if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
+  const unique = (Date.now() + 17) % 1_000_000;
+  await signIn(page, `01709${unique.toString().padStart(6, "0").slice(-6)}`);
+  await page.getByLabel("Display name").fill("Synthetic mobile status seller");
+  await page.getByText("Individual seller", { exact: true }).click();
+  await page.getByRole("button", { name: "Complete onboarding" }).click();
+  const listingId = await createAndSubmit(page, `Synthetic mobile review status ${unique}`);
+  await page.goto(`/seller/listings/${listingId}?lang=en`);
+  await expect(
+    page.getByText("Waiting for an operations reviewer", { exact: false }),
+  ).toBeVisible();
+
+  const reviewerContext = await browser.newContext({
+    viewport: { width: 412, height: 915 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const reviewerPage = await reviewerContext.newPage();
+  await signIn(reviewerPage, "01700000302", "/ops/listing-reviews");
+  await reviewerPage.goto("/ops/listing-reviews");
+  await expect(reviewerPage.getByRole("heading", { name: "Listing review queue" })).toBeVisible();
+  const firstCase = reviewerPage.getByRole("link", { name: "Open exact snapshot" }).first();
+  if (await firstCase.isVisible()) {
+    await firstCase.click();
+    await expect(reviewerPage.getByText(/Review actions are read-only/)).toBeVisible();
+    await expect(
+      reviewerPage.getByRole("button", {
+        name: /Claim case|Start review|Record immutable decision/,
+      }),
+    ).toHaveCount(0);
+  }
+  await reviewerContext.close();
+});

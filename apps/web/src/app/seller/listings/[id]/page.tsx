@@ -1,4 +1,4 @@
-import { DraftPreviewClient } from "../../../../components/posting-clients";
+import { SellerReviewStatus } from "../../../../components/seller-review-status";
 import { PublicShell } from "../../../../components/public-shell";
 import { getLocale } from "../../../../lib/locale";
 
@@ -14,7 +14,7 @@ export default async function SellerListingPage({
   return (
     <PublicShell locale={locale} path={`/seller/listings/${route.id}`} query={query}>
       <main className="private-main shell-width">
-        <DraftPreviewClient draftId={route.id} locale={locale} sellerView />
+        <SellerReviewStatus listingId={route.id} locale={locale} />
       </main>
     </PublicShell>
   );

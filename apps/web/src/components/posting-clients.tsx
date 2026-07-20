@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { ListingDraftDto, Locale, PostingConfigurationDto } from "@kroybikroy/contracts";
+import type { Locale, PostingConfigurationDto, SellerListingDto } from "@kroybikroy/contracts";
 import { Money } from "@kroybikroy/ui";
 
 import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
@@ -37,8 +37,22 @@ const periodLabels = {
 } as const;
 
 const statusLabels = {
-  en: { DRAFT: "Draft", SUBMITTED: "Submitted for review" },
-  bn: { DRAFT: "ড্রাফট", SUBMITTED: "পর্যালোচনার জন্য জমা" },
+  en: {
+    DRAFT: "Draft",
+    SUBMITTED: "Submitted for review",
+    IN_REVIEW: "Under review",
+    NEEDS_REVISION: "Revision requested",
+    REJECTED: "Not approved for publication",
+    PUBLISHED: "Published",
+  },
+  bn: {
+    DRAFT: "ড্রাফট",
+    SUBMITTED: "পর্যালোচনার জন্য জমা",
+    IN_REVIEW: "পর্যালোচনাধীন",
+    NEEDS_REVISION: "সংশোধন প্রয়োজন",
+    REJECTED: "প্রকাশের জন্য অনুমোদিত নয়",
+    PUBLISHED: "প্রকাশিত",
+  },
 } as const;
 
 function loading(locale: Locale) {
@@ -62,10 +76,10 @@ function usePrivateRoute(locale: Locale) {
 export function DraftListClient({ locale, heading }: { locale: Locale; heading?: string }) {
   const t = privateCopy[locale];
   const handlePrivateError = usePrivateRoute(locale);
-  const [drafts, setDrafts] = useState<ListingDraftDto[] | null>(null);
+  const [drafts, setDrafts] = useState<SellerListingDto[] | null>(null);
 
   useEffect(() => {
-    void privateApi<{ items: ListingDraftDto[] }>("/seller/listings")
+    void privateApi<{ items: SellerListingDto[] }>("/seller/listings")
       .then((response) => setDrafts(response.items))
       .catch(handlePrivateError);
   }, []);
@@ -103,12 +117,12 @@ export function DraftListClient({ locale, heading }: { locale: Locale; heading?:
               <Link
                 className="secondary-action"
                 href={
-                  draft.status === "DRAFT"
+                  draft.status === "DRAFT" || draft.status === "NEEDS_REVISION"
                     ? `/post/${draft.id}?lang=${locale}`
                     : `/seller/listings/${draft.id}?lang=${locale}`
                 }
               >
-                {draft.status === "DRAFT" ? t.resume : t.view}
+                {draft.status === "DRAFT" || draft.status === "NEEDS_REVISION" ? t.resume : t.view}
               </Link>
             </article>
           ))}
@@ -143,7 +157,7 @@ export function NewDraftClient({ locale }: { locale: Locale }) {
     setBusy(true);
     setError("");
     try {
-      const draft = await privateApi<ListingDraftDto>("/listing-drafts", {
+      const draft = await privateApi<SellerListingDto>("/listing-drafts", {
         method: "POST",
         headers: { "idempotency-key": createCommand.current.key },
         body: JSON.stringify({ intent, categoryId }),
@@ -258,7 +272,7 @@ function parseDraftRecovery(value: unknown): DraftRecovery | null {
   return value as DraftRecovery;
 }
 
-function formFromDraft(draft: ListingDraftDto): DraftForm {
+function formFromDraft(draft: SellerListingDto): DraftForm {
   return {
     titleEn: draft.title.en,
     titleBn: draft.title.bn,
@@ -278,7 +292,7 @@ function formFromDraft(draft: ListingDraftDto): DraftForm {
   };
 }
 
-function savePayload(form: DraftForm, draft: ListingDraftDto) {
+function savePayload(form: DraftForm, draft: SellerListingDto) {
   const attributes: Record<string, string | number | boolean> = {};
   for (const field of draft.category.attributeSchema.fields) {
     const raw = form.publicAttributes[field.id];
@@ -303,16 +317,16 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const t = privateCopy[locale];
   const router = useRouter();
   const handlePrivateError = usePrivateRoute(locale);
-  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  const [draft, setDraft] = useState<SellerListingDto | null>(null);
   const [configuration, setConfiguration] = useState<PostingConfigurationDto | null>(null);
   const [form, setForm] = useState<DraftForm | null>(null);
   const [step, setStep] = useState<"details" | "location">("details");
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error" | "conflict">("saved");
   const lastSaved = useRef("");
-  const draftRef = useRef<ListingDraftDto | null>(null);
+  const draftRef = useRef<SellerListingDto | null>(null);
   const formRef = useRef<DraftForm | null>(null);
   const queuedForm = useRef<DraftForm | null>(null);
-  const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
+  const pendingSave = useRef<Promise<SellerListingDto | null> | null>(null);
   const navigationInProgress = useRef(false);
   const recoveryBlocked = useRef(false);
   const recoveryStorageKey = `kroybikroy:draft-recovery:${draftId}`;
@@ -353,7 +367,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   function reconcileDraftRecoveryAfterSave(
     durableSerialization: string,
     previousVersion: number,
-    durableDraft: ListingDraftDto,
+    durableDraft: SellerListingDto,
   ): void {
     const recovery = readDraftRecovery();
     if (!recovery) return;
@@ -376,10 +390,10 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   async function load({ discardRecovery = false }: { discardRecovery?: boolean } = {}) {
     try {
       const [loadedDraft, loadedConfiguration] = await Promise.all([
-        privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`),
+        privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`),
         privateApi<PostingConfigurationDto>("/posting/configuration"),
       ]);
-      if (loadedDraft.status === "SUBMITTED") {
+      if (loadedDraft.status !== "DRAFT" && loadedDraft.status !== "NEEDS_REVISION") {
         if (discardRecovery) clearDraftRecovery();
         router.replace(`/post/${draftId}/submitted?lang=${locale}`);
         return;
@@ -419,7 +433,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     formRef.current = form;
   }, [form]);
 
-  async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
+  async function persist(currentForm: DraftForm): Promise<SellerListingDto | null> {
     if (recoveryBlocked.current) {
       setSaveState("conflict");
       return null;
@@ -438,7 +452,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         if (serialized === lastSaved.current) continue;
         setSaveState("saving");
         try {
-          const saved = await privateApi<ListingDraftDto>(
+          const saved = await privateApi<SellerListingDto>(
             `/listing-drafts/${encodeURIComponent(currentDraft.id)}`,
             {
               method: "PATCH",
@@ -828,13 +842,13 @@ export function DraftPreviewClient({
   const t = privateCopy[locale];
   const router = useRouter();
   const handlePrivateError = usePrivateRoute(locale);
-  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  const [draft, setDraft] = useState<SellerListingDto | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const submitCommand = useRef<{ version: number; key: string } | null>(null);
 
   useEffect(() => {
-    void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+    void privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
       .then(setDraft)
       .catch(handlePrivateError);
   }, [draftId]);
@@ -847,11 +861,15 @@ export function DraftPreviewClient({
     setBusy(true);
     setError("");
     try {
-      await privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draft.id)}/submit`, {
-        method: "POST",
-        headers: { "idempotency-key": submitCommand.current.key },
-        body: JSON.stringify({ expectedVersion: draft.version }),
-      });
+      const endpoint = draft.status === "NEEDS_REVISION" ? "resubmit" : "submit";
+      await privateApi<SellerListingDto>(
+        `/listing-drafts/${encodeURIComponent(draft.id)}/${endpoint}`,
+        {
+          method: "POST",
+          headers: { "idempotency-key": submitCommand.current.key },
+          body: JSON.stringify({ expectedVersion: draft.version }),
+        },
+      );
       router.replace(`/post/${draft.id}/submitted?lang=${locale}`);
     } catch (caught) {
       if (!handlePrivateError(caught))
@@ -934,7 +952,7 @@ export function DraftPreviewClient({
         </p>
       ) : null}
       <div className="sticky-actions">
-        {draft.status === "DRAFT" && !sellerView ? (
+        {(draft.status === "DRAFT" || draft.status === "NEEDS_REVISION") && !sellerView ? (
           <>
             <Link className="secondary-action" href={`/post/${draft.id}?lang=${locale}`}>
               {t.back}
@@ -945,7 +963,11 @@ export function DraftPreviewClient({
               onClick={() => void submit()}
               type="button"
             >
-              {t.submit}
+              {draft.status === "NEEDS_REVISION"
+                ? locale === "bn"
+                  ? "সংশোধিত লিস্টিং পুনরায় জমা দিন"
+                  : "Resubmit revised listing"
+                : t.submit}
             </button>
           </>
         ) : (
@@ -962,9 +984,9 @@ export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: 
   const t = privateCopy[locale];
   const router = useRouter();
   const handlePrivateError = usePrivateRoute(locale);
-  const [draft, setDraft] = useState<ListingDraftDto | null>(null);
+  const [draft, setDraft] = useState<SellerListingDto | null>(null);
   useEffect(() => {
-    void privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+    void privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
       .then((loaded) => {
         if (loaded.status !== "SUBMITTED") {
           router.replace(`/post/${encodeURIComponent(draftId)}?lang=${locale}`);
@@ -1002,10 +1024,10 @@ export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: 
 
 export function SellerOverviewClient({ locale }: { locale: Locale }) {
   const t = privateCopy[locale];
-  const [items, setItems] = useState<ListingDraftDto[]>([]);
+  const [items, setItems] = useState<SellerListingDto[]>([]);
   const handlePrivateError = usePrivateRoute(locale);
   useEffect(() => {
-    void privateApi<{ items: ListingDraftDto[] }>("/seller/listings")
+    void privateApi<{ items: SellerListingDto[] }>("/seller/listings")
       .then((response) => setItems(response.items))
       .catch(handlePrivateError);
   }, []);
