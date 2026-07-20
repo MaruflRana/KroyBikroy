@@ -1,6 +1,6 @@
 import type { Locale } from "@kroybikroy/contracts";
 
-const allowedPrivatePrefixes = ["/post", "/seller/listings", "/account"];
+const allowedPrivatePrefixes = ["/post", "/seller/listings", "/account", "/ops"];
 
 export function safeReturnTo(value: unknown): string | null {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return null;

@@ -2,16 +2,25 @@ import { describe, expect, it, vi } from "vitest";
 
 import { OutboxProcessor, processListingOutboxEvent } from "./outbox.processor.js";
 
+function transactional<T extends object>(transaction: T) {
+  return {
+    ...transaction,
+    $transaction: vi.fn((operation: (database: T) => Promise<unknown>) => operation(transaction)),
+  };
+}
+
 describe("listing lifecycle outbox processing", () => {
-  it.each(["DRAFT", "SUBMITTED"])(
+  it.each(["DRAFT", "SUBMITTED", "IN_REVIEW", "NEEDS_REVISION", "REJECTED"])(
     "removes any public projection when the authoritative status is %s",
     async (status) => {
-      const database = {
+      const transaction = {
         outboxEvent: {
           findUnique: vi.fn().mockResolvedValue({
             id: "event-1",
             eventType: "LISTING_SUBMITTED",
             aggregateId: "listing-1",
+            listingId: "listing-1",
+            payload: {},
             status: "PROCESSING",
             attemptCount: 1,
           }),
@@ -19,27 +28,118 @@ describe("listing lifecycle outbox processing", () => {
         },
         listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status }) },
         listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        auditEvent: { create: vi.fn() },
       };
+      const database = transactional(transaction);
 
-      await processListingOutboxEvent(database, "event-1", 1);
+      await processListingOutboxEvent(database as never, "event-1", 1);
 
-      expect(database.listingSearchDocument.deleteMany).toHaveBeenCalledWith({
+      expect(transaction.listingSearchDocument.deleteMany).toHaveBeenCalledWith({
         where: { listingId: "listing-1" },
       });
-      expect(database.outboxEvent.updateMany).toHaveBeenCalledWith({
+      expect(transaction.outboxEvent.updateMany).toHaveBeenCalledWith({
         where: { id: "event-1", status: "PROCESSING", attemptCount: 1 },
         data: expect.objectContaining({ status: "PROCESSED", processedAt: expect.any(Date) }),
       });
     },
   );
 
+  it("does not let a stale cleanup event remove a current published projection", async () => {
+    const transaction = {
+      outboxEvent: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "event-stale-submission",
+          eventType: "listing.submitted.v1",
+          aggregateId: "submission-version-1",
+          listingId: "listing-1",
+          payload: { listingVersion: 3 },
+          status: "PROCESSING",
+          attemptCount: 1,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status: "PUBLISHED" }) },
+      listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      auditEvent: { create: vi.fn() },
+    };
+    const database = transactional(transaction);
+
+    await processListingOutboxEvent(database as never, "event-stale-submission", 1);
+
+    expect(transaction.listingSearchDocument.deleteMany).not.toHaveBeenCalled();
+    expect(transaction.auditEvent.create).not.toHaveBeenCalled();
+    expect(transaction.outboxEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: "event-stale-submission", status: "PROCESSING", attemptCount: 1 },
+      data: expect.objectContaining({ status: "PROCESSED", processedAt: expect.any(Date) }),
+    });
+  });
+
+  it("does not let an older publication event remove a newer published projection", async () => {
+    const transaction = {
+      outboxEvent: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "event-old-publication",
+          eventType: "listing.published.v1",
+          aggregateId: "approval-version-4",
+          listingId: "listing-1",
+          payload: {
+            decisionId: "decision-1",
+            listingVersion: 4,
+            reviewedSubmissionVersionId: "submission-version-3",
+            resultingListingVersionId: "approval-version-4",
+          },
+          status: "PROCESSING",
+          attemptCount: 1,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      listing: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "listing-1",
+          status: "PUBLISHED",
+          version: 6,
+          category: { active: true },
+          categoryVersion: { active: true },
+          publicLocation: { active: true },
+        }),
+      },
+      listingReviewDecision: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "decision-1",
+          decisionType: "APPROVED",
+          reviewedSubmissionVersionId: "submission-version-3",
+          resultingListingVersionId: "approval-version-4",
+          reviewedSubmissionVersion: { listingId: "listing-1", snapshot: {} },
+        }),
+      },
+      listingSearchDocument: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+        upsert: vi.fn(),
+      },
+      auditEvent: { create: vi.fn() },
+    };
+    const database = transactional(transaction);
+
+    await processListingOutboxEvent(database as never, "event-old-publication", 1);
+
+    expect(transaction.listingSearchDocument.deleteMany).not.toHaveBeenCalled();
+    expect(transaction.listingSearchDocument.upsert).not.toHaveBeenCalled();
+    expect(transaction.auditEvent.create).not.toHaveBeenCalled();
+    expect(transaction.outboxEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: "event-old-publication", status: "PROCESSING", attemptCount: 1 },
+      data: expect.objectContaining({ status: "PROCESSED", processedAt: expect.any(Date) }),
+    });
+  });
+
   it("is idempotent after an event is processed", async () => {
-    const database = {
+    const transaction = {
       outboxEvent: {
         findUnique: vi.fn().mockResolvedValue({
           id: "event-1",
           eventType: "LISTING_SUBMITTED",
           aggregateId: "listing-1",
+          listingId: "listing-1",
+          payload: {},
           status: "PROCESSED",
           attemptCount: 1,
         }),
@@ -48,20 +148,23 @@ describe("listing lifecycle outbox processing", () => {
       listing: { findUnique: vi.fn() },
       listingSearchDocument: { deleteMany: vi.fn() },
     };
+    const database = transactional(transaction);
 
-    await processListingOutboxEvent(database, "event-1", 1);
+    await processListingOutboxEvent(database as never, "event-1", 1);
 
-    expect(database.listing.findUnique).not.toHaveBeenCalled();
-    expect(database.outboxEvent.updateMany).not.toHaveBeenCalled();
+    expect(transaction.listing.findUnique).not.toHaveBeenCalled();
+    expect(transaction.outboxEvent.updateMany).not.toHaveBeenCalled();
   });
 
   it("does not let a stale lease complete after another worker reclaims the event", async () => {
-    const database = {
+    const transaction = {
       outboxEvent: {
         findUnique: vi.fn().mockResolvedValue({
           id: "event-1",
           eventType: "LISTING_SUBMITTED",
           aggregateId: "listing-1",
+          listingId: "listing-1",
+          payload: {},
           status: "PROCESSING",
           attemptCount: 2,
         }),
@@ -70,12 +173,13 @@ describe("listing lifecycle outbox processing", () => {
       listing: { findUnique: vi.fn() },
       listingSearchDocument: { deleteMany: vi.fn() },
     };
+    const database = transactional(transaction);
 
-    await processListingOutboxEvent(database, "event-1", 1);
+    await processListingOutboxEvent(database as never, "event-1", 1);
 
-    expect(database.listing.findUnique).not.toHaveBeenCalled();
-    expect(database.listingSearchDocument.deleteMany).not.toHaveBeenCalled();
-    expect(database.outboxEvent.updateMany).not.toHaveBeenCalled();
+    expect(transaction.listing.findUnique).not.toHaveBeenCalled();
+    expect(transaction.listingSearchDocument.deleteMany).not.toHaveBeenCalled();
+    expect(transaction.outboxEvent.updateMany).not.toHaveBeenCalled();
   });
 
   it("rechecks retry availability in the atomic claim predicate", async () => {
@@ -127,7 +231,7 @@ describe("listing lifecycle outbox processing", () => {
 
   it("allows only one worker to process a shared claim", async () => {
     let claimed = false;
-    const database = {
+    const transaction = {
       outboxEvent: {
         findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
         updateMany: vi.fn().mockImplementation((input: { data: { status: string } }) => {
@@ -140,13 +244,17 @@ describe("listing lifecycle outbox processing", () => {
           id: "event-1",
           eventType: "LISTING_SUBMITTED",
           aggregateId: "listing-1",
+          listingId: "listing-1",
+          payload: {},
           status: "PROCESSING",
           attemptCount: 1,
         }),
       },
       listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status: "SUBMITTED" }) },
       listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      auditEvent: { create: vi.fn() },
     };
+    const database = transactional(transaction);
 
     await Promise.all([
       new OutboxProcessor(database as never).drain(),

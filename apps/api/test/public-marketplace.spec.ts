@@ -79,11 +79,17 @@ describe("public marketplace API", () => {
       .query({ q })
       .expect(200);
 
-    expect(response.body.items).toHaveLength(1);
-    expect(response.body.items[0]).toMatchObject({
-      category: { id: "cat-property-rent" },
-      testDataLabel: "Demonstration data",
-    });
+    const items = response.body.items as { id: string; category: { id: string } }[];
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "lst-demo-property-rent-uttara",
+          category: expect.objectContaining({ id: "cat-property-rent" }),
+          testDataLabel: "Demonstration data",
+        }),
+      ]),
+    );
+    expect(items.every((item) => item.category.id === "cat-property-rent")).toBe(true);
   });
 
   it("filters search by category", async () => {

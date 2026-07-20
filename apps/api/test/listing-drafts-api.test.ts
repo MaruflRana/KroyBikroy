@@ -1,6 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -611,6 +611,84 @@ describe("guided listing draft API", () => {
     ).toBe(2);
   });
 
+  it("replays preserved Slice 2 idempotency responses without widening the draft contract", async () => {
+    const actor = await seller(220);
+    const createKey = randomUUID();
+    const created = await createDraft(actor.headers, createKey).expect(201);
+    const submittedVersion = await completeDraft(
+      actor.headers,
+      created.body.id,
+      `Synthetic legacy replay ${randomUUID()}`,
+    );
+    const submitKey = randomUUID();
+    const submitted = await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: submittedVersion })
+      .expect(200);
+
+    const slice3Fields = new Set([
+      "currentCycleNumber",
+      "permittedActions",
+      "publicationProcessingState",
+      "latestReviewNotice",
+      "publicSlug",
+      "appealAvailable",
+    ]);
+    const legacyCreate = Object.fromEntries(
+      Object.entries(created.body).filter(([field]) => !slice3Fields.has(field)),
+    );
+    const legacySubmit = Object.fromEntries(
+      Object.entries(submitted.body).filter(([field]) => !slice3Fields.has(field)),
+    );
+    await prisma.idempotencyRecord.update({
+      where: {
+        userId_command_idempotencyKey: {
+          userId: actor.userId,
+          command: "CREATE_LISTING_DRAFT",
+          idempotencyKey: createKey,
+        },
+      },
+      data: { responseBody: legacyCreate as Prisma.InputJsonValue },
+    });
+    await prisma.idempotencyRecord.update({
+      where: {
+        userId_command_idempotencyKey: {
+          userId: actor.userId,
+          command: "SUBMIT_LISTING",
+          idempotencyKey: submitKey,
+        },
+      },
+      data: { responseBody: legacySubmit as Prisma.InputJsonValue },
+    });
+    await prisma.listingReviewCase.updateMany({
+      where: { listingId: created.body.id },
+      data: { cycleNumber: 2 },
+    });
+
+    const replayedCreate = await createDraft(actor.headers, createKey).expect(201);
+    expect(replayedCreate.body).toMatchObject({
+      id: created.body.id,
+      version: created.body.version,
+      status: "DRAFT",
+    });
+    expect(replayedCreate.body).not.toHaveProperty("currentCycleNumber");
+
+    const replayedSubmit = await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: submittedVersion })
+      .expect(200);
+    expect(replayedSubmit.body).toMatchObject({
+      id: created.body.id,
+      version: submitted.body.version,
+      status: "SUBMITTED",
+    });
+    expect(replayedSubmit.body).not.toHaveProperty("currentCycleNumber");
+  });
+
   it("submits atomically and keeps DRAFT and SUBMITTED listings non-public", async () => {
     const actor = await seller(208);
     const draft = await createDraft(actor.headers).expect(201);
@@ -637,7 +715,9 @@ describe("guided listing draft API", () => {
       .get("/api/v1/search")
       .query({ q: "Unique synthetic submission 7419" })
       .expect(200);
-    expect(beforeSubmitSearch.body.items).toEqual([]);
+    expect(beforeSubmitSearch.body.items).not.toContainEqual(
+      expect.objectContaining({ id: draft.body.id }),
+    );
 
     const key = randomUUID();
     const submitted = await request(app.getHttpServer())
@@ -689,8 +769,8 @@ describe("guided listing draft API", () => {
       });
     }
     expect(outbox).toHaveLength(1);
-    expect(outbox[0]).toMatchObject({ eventType: "LISTING_SUBMITTED", status: "PENDING" });
-    expect(search.body.items).toEqual([]);
+    expect(outbox[0]).toMatchObject({ eventType: "listing.submitted.v1", status: "PENDING" });
+    expect(search.body.items).not.toContainEqual(expect.objectContaining({ id: draft.body.id }));
     expect(sellerListings.body.items).toContainEqual(
       expect.objectContaining({ id: draft.body.id, status: "SUBMITTED" }),
     );

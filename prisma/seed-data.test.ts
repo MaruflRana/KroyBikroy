@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { categorySeeds, listingSeeds, locationSeeds } from "./seed-data.js";
+import {
+  operationalAccountSeeds,
+  operationalRoleAssignmentSeeds,
+  reviewReasonSeeds,
+} from "./review-seed-data.js";
 
 function collectObjectKeys(value: unknown): string[] {
   if (Array.isArray(value)) {
@@ -58,6 +63,53 @@ describe("deterministic demonstration seed manifest", () => {
       );
       expect(listing.titleEn.toLocaleLowerCase("en")).toContain("demo");
       expect(listing.titleBn).toContain("ডেমো");
+    }
+  });
+
+  it("defines the complete governed listing-review reason catalogue", () => {
+    expect(reviewReasonSeeds.map(({ code }) => code)).toEqual([
+      "INCOMPLETE_REQUIRED_FACTS",
+      "UNCLEAR_PRICE_OR_TERMS",
+      "LOCATION_INFORMATION_MISMATCH",
+      "CATEGORY_INFORMATION_MISMATCH",
+      "PROHIBITED_CONTENT",
+      "MATERIAL_MISREPRESENTATION",
+      "UNSUPPORTED_LISTING",
+      "DUPLICATE_OR_SPAM",
+      "REVIEW_CHECKLIST_COMPLETED",
+    ]);
+    expect(new Set(reviewReasonSeeds.map(({ outcome }) => outcome))).toEqual(
+      new Set(["NEEDS_REVISION", "REJECTED", "APPROVED"]),
+    );
+    expect(new Set(reviewReasonSeeds.map(({ version }) => version))).toEqual(new Set([1]));
+    expect(new Set(reviewReasonSeeds.map(({ code, version }) => `${code}:${version}`)).size).toBe(
+      reviewReasonSeeds.length,
+    );
+    for (const reason of reviewReasonSeeds) {
+      expect(reason.titleEn.trim()).not.toBe("");
+      expect(reason.titleBn.trim()).not.toBe("");
+      expect(reason.explanationEn.trim()).not.toBe("");
+      expect(reason.explanationBn.trim()).not.toBe("");
+      expect(reason.active).toBe(true);
+    }
+  });
+
+  it("defines credential-free synthetic operational accounts and dedicated roles", () => {
+    expect(operationalAccountSeeds.map(({ role }) => role)).toEqual([
+      "LISTING_REVIEWER",
+      "OPERATIONS_LEAD",
+    ]);
+    expect(operationalRoleAssignmentSeeds).toHaveLength(2);
+    expect(operationalRoleAssignmentSeeds.every(({ status }) => status === "ACTIVE")).toBe(true);
+    expect(
+      operationalAccountSeeds.find(({ role }) => role === "LISTING_REVIEWER")?.accountPath,
+    ).toBe("INDIVIDUAL_SELLER");
+    for (const fixture of operationalAccountSeeds) {
+      expect(fixture.displayName).toMatch(/Demonstration/iu);
+      expect(fixture.syntheticPhoneE164).toMatch(/^\+8801[3-9]\d{8}$/u);
+      expect(collectObjectKeys(fixture)).not.toEqual(
+        expect.arrayContaining(["otp", "code", "password", "secret", "session", "token"]),
+      );
     }
   });
 });

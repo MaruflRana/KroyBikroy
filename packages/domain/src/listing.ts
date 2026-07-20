@@ -13,6 +13,7 @@ export interface ListingVisibilityInput {
     | "DRAFT"
     | "SUBMITTED"
     | "IN_REVIEW"
+    | "NEEDS_REVISION"
     | "PUBLISHED"
     | "STALE"
     | "RESTRICTED"

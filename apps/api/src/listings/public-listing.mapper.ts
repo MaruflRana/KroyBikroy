@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import type { PublicAttributeValue, PublicListingDto } from "@kroybikroy/contracts";
 import { toPublicListingDto } from "@kroybikroy/domain";
 
-type ListingForPublic = Prisma.ListingGetPayload<{
+export type PublicProjectionRecord = Prisma.ListingSearchDocumentGetPayload<{
   include: {
     category: true;
     categoryVersion: true;
@@ -42,46 +42,39 @@ function publicAttributes(
   );
 }
 
-export function mapPublicListing(listing: ListingForPublic): PublicListingDto {
-  if (
-    listing.status !== "PUBLISHED" ||
-    listing.currency !== "BDT" ||
-    !listing.publishedAt ||
-    listing.priceAmountMinor === null ||
-    listing.pricePeriod === null ||
-    listing.publicLocationId === null
-  ) {
-    throw new Error("A non-public listing reached the public mapper.");
+export function mapPublicListing(document: PublicProjectionRecord): PublicListingDto {
+  if (document.publicationState !== "PUBLISHED" || document.currency !== "BDT") {
+    throw new Error("A non-public projection reached the public mapper.");
   }
-  const amountMinor = Number(listing.priceAmountMinor);
+  const amountMinor = Number(document.priceAmountMinor);
   if (!Number.isSafeInteger(amountMinor))
     throw new Error("Listing price exceeds public JSON precision.");
 
   return toPublicListingDto({
-    id: listing.id,
-    slug: listing.slug,
-    title: { en: listing.titleEn, bn: listing.titleBn },
-    description: { en: listing.descriptionEn, bn: listing.descriptionBn },
+    id: document.listingId,
+    slug: document.slug,
+    title: { en: document.titleEn, bn: document.titleBn },
+    description: { en: document.descriptionEn, bn: document.descriptionBn },
     category: {
-      id: listing.category.id,
-      slug: listing.category.slug,
-      label: { en: listing.categoryVersion.labelEn, bn: listing.categoryVersion.labelBn },
+      id: document.category.id,
+      slug: document.category.slug,
+      label: { en: document.categoryVersion.labelEn, bn: document.categoryVersion.labelBn },
     },
     status: "PUBLISHED",
-    price: { amountMinor, currency: "BDT", period: listing.pricePeriod },
+    price: { amountMinor, currency: "BDT", period: document.pricePeriod },
     publicLocation: {
-      id: listing.publicLocationId,
-      label: { en: listing.publicLocationEn, bn: listing.publicLocationBn },
+      id: document.publicLocationId,
+      label: { en: document.publicLocationEn, bn: document.publicLocationBn },
       approximate: true,
     },
     publicAttributes: publicAttributes(
-      listing.publicAttributes,
-      listing.categoryVersion.publicAttributeSchema,
+      document.publicAttributes,
+      document.categoryVersion.publicAttributeSchema,
     ),
-    sellerType: listing.sellerType,
-    freshnessAt: listing.freshnessAt.toISOString(),
-    publishedAt: listing.publishedAt.toISOString(),
-    imagePath: listing.imagePath,
+    sellerType: document.sellerType,
+    freshnessAt: document.freshnessAt.toISOString(),
+    publishedAt: document.publishedAt.toISOString(),
+    imagePath: document.imagePath,
     testDataLabel: "Demonstration data",
   });
 }

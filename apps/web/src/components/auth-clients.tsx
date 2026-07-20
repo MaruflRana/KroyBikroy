@@ -32,8 +32,11 @@ function readableError(error: unknown, locale: Locale): string {
 }
 
 function AuthFrame({ locale, children }: { locale: Locale; children: React.ReactNode }) {
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+
   return (
-    <section className="private-card auth-card">
+    <section className="private-card auth-card" data-auth-hydrated={hydrated ? "true" : "false"}>
       <span className="demo-label">{privateCopy[locale].demo}</span>
       {children}
     </section>
