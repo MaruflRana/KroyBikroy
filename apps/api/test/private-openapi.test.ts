@@ -191,7 +191,7 @@ describe("private API OpenAPI contract", () => {
     expectErrorStatuses(me, [401]);
     expectErrorStatuses(sessions, [401]);
     expectErrorStatuses(logout, [401, 403]);
-    expectErrorStatuses(revokeSession, [401, 403]);
+    expectErrorStatuses(revokeSession, [401, 403, 404]);
     expectErrorStatuses(account.get, [401]);
     expectErrorStatuses(account.patch, [400, 401, 403]);
     expectErrorStatuses(organizations.get, [401]);

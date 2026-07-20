@@ -183,6 +183,7 @@ export class AuthController {
   @ApiNoContentResponse({ description: "The selected server-side session was revoked." })
   @ApiUnauthorizedResponse({ schema: apiErrorEnvelopeSchema })
   @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiNotFoundResponse({ schema: apiErrorEnvelopeSchema })
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(SessionGuard, CsrfGuard)
   async revokeSession(
