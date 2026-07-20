@@ -276,8 +276,11 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error" | "conflict">("saved");
   const lastSaved = useRef("");
   const draftRef = useRef<ListingDraftDto | null>(null);
+  const formRef = useRef<DraftForm | null>(null);
   const queuedForm = useRef<DraftForm | null>(null);
   const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
+  const navigationInProgress = useRef(false);
+  const historyExitAllowed = useRef(false);
 
   async function load() {
     try {
@@ -292,6 +295,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       const loadedForm = formFromDraft(loadedDraft);
       lastSaved.current = JSON.stringify(savePayload(loadedForm, loadedDraft));
       draftRef.current = loadedDraft;
+      formRef.current = loadedForm;
       setDraft(loadedDraft);
       setConfiguration(loadedConfiguration);
       setForm(loadedForm);
@@ -304,6 +308,10 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   useEffect(() => {
     void load();
   }, [draftId]);
+
+  useEffect(() => {
+    formRef.current = form;
+  }, [form]);
 
   async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
     queuedForm.current = currentForm;
@@ -347,6 +355,28 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     return operation;
   }
 
+  async function flushBeforeNavigation(navigate: () => void): Promise<void> {
+    if (navigationInProgress.current) return;
+    navigationInProgress.current = true;
+    try {
+      let newestSerialization = "";
+      do {
+        const latestForm = formRef.current;
+        const latestDraft = draftRef.current;
+        if (!latestForm || !latestDraft) return;
+        const saved = await persist(latestForm);
+        if (!saved) return;
+        const newestForm = formRef.current;
+        const newestDraft = draftRef.current;
+        if (!newestForm || !newestDraft) return;
+        newestSerialization = JSON.stringify(savePayload(newestForm, newestDraft));
+      } while (newestSerialization !== lastSaved.current);
+      navigate();
+    } finally {
+      navigationInProgress.current = false;
+    }
+  }
+
   useEffect(() => {
     if (!form || !draft) return;
     const serialized = JSON.stringify(savePayload(form, draft));
@@ -383,19 +413,47 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
       const destination = new URL(anchor.href, window.location.href);
       if (destination.origin !== window.location.origin) return;
-      const serialized = JSON.stringify(savePayload(form, draft));
+      if (navigationInProgress.current) {
+        event.preventDefault();
+        return;
+      }
+      const latestForm = formRef.current;
+      const latestDraft = draftRef.current;
+      if (!latestForm || !latestDraft) return;
+      const serialized = JSON.stringify(savePayload(latestForm, latestDraft));
       if (serialized === lastSaved.current) return;
       event.preventDefault();
-      void (async () => {
-        const saved = await persist(form);
-        if (saved && serialized === lastSaved.current) {
-          router.push(`${destination.pathname}${destination.search}${destination.hash}`);
-        }
-      })();
+      void flushBeforeNavigation(() =>
+        router.push(`${destination.pathname}${destination.search}${destination.hash}`),
+      );
     };
     document.addEventListener("click", flushBeforeClientNavigation, true);
     return () => document.removeEventListener("click", flushBeforeClientNavigation, true);
   }, [draft, form, router]);
+
+  useEffect(() => {
+    if (!draft) return;
+    const guardKey = `draft:${draft.id}`;
+    const currentHistoryState = window.history.state as unknown;
+    const historyRecord =
+      typeof currentHistoryState === "object" && currentHistoryState !== null
+        ? (currentHistoryState as Record<string, unknown>)
+        : {};
+    const guardState = { ...historyRecord, kroyBikroyDraftGuard: guardKey };
+    if (historyRecord.kroyBikroyDraftGuard !== guardKey) {
+      window.history.pushState(guardState, "", window.location.href);
+    }
+    const flushBeforeHistoryTraversal = () => {
+      if (historyExitAllowed.current) return;
+      window.history.pushState(guardState, "", window.location.href);
+      void flushBeforeNavigation(() => {
+        historyExitAllowed.current = true;
+        window.history.go(-2);
+      });
+    };
+    window.addEventListener("popstate", flushBeforeHistoryTraversal);
+    return () => window.removeEventListener("popstate", flushBeforeHistoryTraversal);
+  }, [draft?.id]);
 
   function updateAttribute(fieldId: string, value: string | boolean) {
     setForm((current) =>
@@ -407,17 +465,12 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
 
   async function preview() {
     if (!form || !draft) return;
-    const saved = await persist(form);
-    if (saved || JSON.stringify(savePayload(form, draft)) === lastSaved.current) {
-      router.push(`/post/${draftId}/preview?lang=${locale}`);
-    }
+    await flushBeforeNavigation(() => router.push(`/post/${draftId}/preview?lang=${locale}`));
   }
 
   async function leaveAndResumeLater() {
     if (!form || !draft) return;
-    const serialized = JSON.stringify(savePayload(form, draft));
-    const saved = await persist(form);
-    if (saved || serialized === lastSaved.current) router.push(`/post?lang=${locale}`);
+    await flushBeforeNavigation(() => router.push(`/post?lang=${locale}`));
   }
 
   if (!draft || !form || !configuration) return loading(locale);

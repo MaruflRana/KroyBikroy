@@ -80,6 +80,12 @@ test.describe("authenticated seller journey", () => {
     await expect(page.getByText(title)).toBeVisible();
     await page.getByRole("link", { name: "Resume draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(description);
+    const historyDescription = `${description} Saved safely through browser history navigation.`;
+    await page.getByLabel("Description (English)").fill(historyDescription);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/post\?/);
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(historyDescription);
     await page.getByLabel("Price (BDT)").fill("25000");
     await page.getByLabel("Price period").selectOption("MONTH");
     await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");
