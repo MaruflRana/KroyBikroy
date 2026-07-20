@@ -4,6 +4,11 @@ import { Prisma, PrismaClient } from "@prisma/client";
 
 import { categorySeeds, EFFECTIVE_AT, listingSeeds, locationSeeds } from "./seed-data.js";
 import {
+  interactionAccountSeeds,
+  interactionPolicySeeds,
+  seededOwnerFor,
+} from "./interaction-seed-data.js";
+import {
   operationalAccountSeeds,
   operationalRoleAssignmentSeeds,
   reviewReasonSeeds,
@@ -314,40 +319,50 @@ async function seedListings(): Promise<void> {
   }
 }
 
+async function seedSeededListingSellerContexts(): Promise<void> {
+  for (const listing of listingSeeds) {
+    const owner = seededOwnerFor(listing.id);
+    if (!owner) throw new Error(`Seed listing ${listing.id} has no seller compatibility context.`);
+    await prisma.seededListingSellerContext.upsert({
+      where: { listingId: listing.id },
+      create: {
+        listingId: listing.id,
+        sellerUserId: owner.ownerUserId,
+        sellerOrganizationId: owner.ownerOrganizationId,
+        managedByUserId: owner.createdByUserId,
+      },
+      update: {},
+    });
+  }
+}
+
 async function seedAcceptanceAccounts(): Promise<void> {
-  const accounts = [
-    {
-      id: "demo-account-individual",
-      displayName: "Demonstration individual",
-      preferredLocale: "EN",
-      accountPath: "INDIVIDUAL",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-    {
-      id: "demo-account-seller",
-      displayName: "Demonstration seller",
-      preferredLocale: "EN",
-      accountPath: "INDIVIDUAL_SELLER",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-    {
-      id: "demo-account-professional",
-      displayName: "Demonstration professional member",
-      preferredLocale: "BN",
-      accountPath: "PROFESSIONAL",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-  ] as const;
-  for (const account of accounts) {
+  for (const account of interactionAccountSeeds) {
     await prisma.userAccount.upsert({
       where: { id: account.id },
-      create: account,
+      create: {
+        id: account.id,
+        displayName: account.displayName,
+        preferredLocale: account.preferredLocale,
+        accountPath: account.accountPath,
+        onboardingCompletedAt: account.onboardingCompletedAt,
+      },
       update: {
         displayName: account.displayName,
         preferredLocale: account.preferredLocale,
         accountPath: account.accountPath,
         onboardingCompletedAt: account.onboardingCompletedAt,
       },
+    });
+    await prisma.phoneIdentity.upsert({
+      where: { id: account.phoneIdentityId },
+      create: {
+        id: account.phoneIdentityId,
+        userId: account.id,
+        phoneE164: account.syntheticPhoneE164,
+        verifiedAt: EFFECTIVE_AT,
+      },
+      update: {},
     });
   }
   await prisma.organization.upsert({
@@ -379,6 +394,24 @@ async function seedAcceptanceAccounts(): Promise<void> {
     where: { id: "demo-account-professional" },
     data: { selectedOrganizationId: "demo-organization-market" },
   });
+}
+
+async function seedInteractionPolicies(): Promise<void> {
+  for (const policy of interactionPolicySeeds) {
+    await prisma.categoryInteractionPolicy.upsert({
+      where: { id: policy.id },
+      create: {
+        id: policy.id,
+        categoryVersionId: policy.categoryVersionId,
+        policyVersion: policy.policyVersion,
+        allowedRequestTypes: policy.allowedRequestTypes,
+        requestedTimeTypes: policy.requestedTimeTypes,
+        active: policy.active,
+        effectiveAt: policy.effectiveAt,
+      },
+      update: {},
+    });
+  }
 }
 
 async function seedListingReviewConfiguration(): Promise<void> {
@@ -430,8 +463,10 @@ async function main(): Promise<void> {
   assertSafeSeedEnvironment();
   await seedCategories();
   await seedLocations();
-  await seedListings();
   await seedAcceptanceAccounts();
+  await seedListings();
+  await seedSeededListingSellerContexts();
+  await seedInteractionPolicies();
   await seedListingReviewConfiguration();
 
   console.log(

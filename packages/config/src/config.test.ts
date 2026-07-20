@@ -19,6 +19,7 @@ const validEnvironment = {
   AUTH_OTP_MODE: "disabled",
   ACCEPTANCE_OTP_CODE: "",
   AUTH_OTP_HASH_SECRET: "",
+  INTERACTION_CURSOR_SECRET: "",
 };
 
 describe("environment validation", () => {
@@ -33,6 +34,7 @@ describe("environment validation", () => {
       otpMode: "disabled",
       acceptanceOtpCode: null,
       otpHashSecret: null,
+      interactionCursorSecret: expect.stringMatching(/^development-/u),
     });
   });
 
@@ -95,5 +97,15 @@ describe("environment validation", () => {
         AUTH_OTP_HASH_SECRET: TEST_OTP_HASH_SECRET,
       }),
     ).toThrow(/ACCEPTANCE_OTP_CODE/u);
+  });
+
+  it("requires an explicit private-cursor signing secret in production", () => {
+    expect(() =>
+      parseEnvironment({
+        ...validEnvironment,
+        NODE_ENV: "production",
+        INTERACTION_CURSOR_SECRET: "",
+      }),
+    ).toThrow(/INTERACTION_CURSOR_SECRET/u);
   });
 });

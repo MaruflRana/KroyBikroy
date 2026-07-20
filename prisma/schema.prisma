@@ -150,26 +150,92 @@ enum OutboxStatus {
   FAILED
 }
 
+enum InteractionRequestType {
+  CONTACT
+  VISIT
+  INSPECTION
+  RENTAL
+}
+
+enum InteractionRequestState {
+  REQUESTED
+  PROPOSED
+  ACCEPTED
+  DECLINED
+  CANCELLED
+  EXPIRED
+}
+
+enum InteractionActorSide {
+  REQUESTER
+  SELLER
+  SYSTEM
+}
+
+enum ConversationPartyType {
+  REQUESTER
+  SELLER
+}
+
+enum RequirementVisibility {
+  PRIVATE
+  MATCHING_SELLERS
+}
+
+enum RequirementState {
+  DRAFT
+  ACTIVE
+  PAUSED
+  CLOSED
+  EXPIRED
+}
+
+enum NotificationChannel {
+  IN_APP
+}
+
+enum NotificationIntentState {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
+enum NotificationDeliveryState {
+  SUCCEEDED
+  FAILED
+}
+
 model UserAccount {
-  id                         String                      @id
-  displayName                String?
-  preferredLocale            AccountLocale               @default(EN)
-  accountPath                AccountPath?
-  onboardingCompletedAt      DateTime?
-  selectedOrganizationId     String?
-  selectedOrganization       Organization?               @relation("SelectedOrganization", fields: [selectedOrganizationId], references: [id], onDelete: SetNull)
-  phoneIdentities            PhoneIdentity[]
-  sessions                   Session[]
-  memberships                OrganizationMembership[]
-  ownedListings              Listing[]                   @relation("IndividualListingOwner")
-  createdListings            Listing[]                   @relation("ListingCreator")
-  listingVersions            ListingVersion[]            @relation("ListingVersionActor")
-  idempotencyRecords         IdempotencyRecord[]
-  operationalRoleAssignments OperationalRoleAssignment[]
-  assignedReviewCases        ListingReviewCase[]         @relation("AssignedListingReviewer")
-  reviewDecisions            ListingReviewDecision[]     @relation("ListingReviewDecisionReviewer")
-  createdAt                  DateTime                    @default(now())
-  updatedAt                  DateTime                    @updatedAt
+  id                          String                       @id
+  displayName                 String?
+  preferredLocale             AccountLocale                @default(EN)
+  accountPath                 AccountPath?
+  onboardingCompletedAt       DateTime?
+  selectedOrganizationId      String?
+  selectedOrganization        Organization?                @relation("SelectedOrganization", fields: [selectedOrganizationId], references: [id], onDelete: SetNull)
+  phoneIdentities             PhoneIdentity[]
+  sessions                    Session[]
+  memberships                 OrganizationMembership[]
+  ownedListings               Listing[]                    @relation("IndividualListingOwner")
+  createdListings             Listing[]                    @relation("ListingCreator")
+  listingVersions             ListingVersion[]             @relation("ListingVersionActor")
+  idempotencyRecords          IdempotencyRecord[]
+  operationalRoleAssignments  OperationalRoleAssignment[]
+  assignedReviewCases         ListingReviewCase[]          @relation("AssignedListingReviewer")
+  reviewDecisions             ListingReviewDecision[]      @relation("ListingReviewDecisionReviewer")
+  savedListings               SavedListing[]
+  requestedInteractions       InteractionRequest[]         @relation("InteractionRequester")
+  soldInteractions            InteractionRequest[]         @relation("InteractionSellerUser")
+  conversationParties         ConversationParty[]
+  sentConversationMessages    ConversationMessage[]        @relation("ConversationMessageSender")
+  conversationReadStates      ConversationReadState[]
+  requirements                RequirementPost[]
+  notificationIntents         NotificationIntent[]
+  notificationInboxItems      NotificationInboxItem[]
+  seededSellerContexts        SeededListingSellerContext[] @relation("SeededListingSellerUser")
+  managedSeededSellerContexts SeededListingSellerContext[] @relation("SeededListingManager")
+  createdAt                   DateTime                     @default(now())
+  updatedAt                   DateTime                     @updatedAt
 
   @@index([selectedOrganizationId])
 }
@@ -214,15 +280,18 @@ model Session {
 }
 
 model Organization {
-  id              String                   @id
-  name            String
-  slug            String                   @unique
-  synthetic       Boolean                  @default(true)
-  memberships     OrganizationMembership[]
-  listings        Listing[]                @relation("OrganizationListingOwner")
-  selectedByUsers UserAccount[]            @relation("SelectedOrganization")
-  createdAt       DateTime                 @default(now())
-  updatedAt       DateTime                 @updatedAt
+  id                   String                       @id
+  name                 String
+  slug                 String                       @unique
+  synthetic            Boolean                      @default(true)
+  memberships          OrganizationMembership[]
+  listings             Listing[]                    @relation("OrganizationListingOwner")
+  selectedByUsers      UserAccount[]                @relation("SelectedOrganization")
+  soldInteractions     InteractionRequest[]         @relation("InteractionSellerOrganization")
+  conversationParties  ConversationParty[]
+  seededSellerContexts SeededListingSellerContext[]
+  createdAt            DateTime                     @default(now())
+  updatedAt            DateTime                     @updatedAt
 }
 
 model OrganizationMembership {
@@ -241,21 +310,23 @@ model OrganizationMembership {
 }
 
 model Category {
-  id                String                  @id
-  slug              String                  @unique
-  parentId          String?
-  parent            Category?               @relation("CategoryHierarchy", fields: [parentId], references: [id])
-  children          Category[]              @relation("CategoryHierarchy")
-  active            Boolean                 @default(false)
-  effectiveAt       DateTime
-  retiredAt         DateTime?
-  activationVersion Int                     @default(1)
-  versions          CategoryVersion[]
-  aliases           CategoryAlias[]
-  listings          Listing[]
-  searchDocuments   ListingSearchDocument[]
-  createdAt         DateTime                @default(now())
-  updatedAt         DateTime                @updatedAt
+  id                  String                  @id
+  slug                String                  @unique
+  parentId            String?
+  parent              Category?               @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children            Category[]              @relation("CategoryHierarchy")
+  active              Boolean                 @default(false)
+  effectiveAt         DateTime
+  retiredAt           DateTime?
+  activationVersion   Int                     @default(1)
+  versions            CategoryVersion[]
+  aliases             CategoryAlias[]
+  listings            Listing[]
+  searchDocuments     ListingSearchDocument[]
+  interactionRequests InteractionRequest[]
+  requirements        RequirementPost[]
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
 
   @@index([parentId, active])
 }
@@ -278,6 +349,9 @@ model CategoryVersion {
   listings              Listing[]
   listingVersions       ListingVersion[]
   searchDocuments       ListingSearchDocument[]
+  interactionPolicy     CategoryInteractionPolicy?
+  interactionRequests   InteractionRequest[]
+  requirements          RequirementPost[]
   createdAt             DateTime                   @default(now())
 
   @@unique([categoryId, version])
@@ -315,23 +389,25 @@ model CategoryFilterDefinition {
 }
 
 model LocationNode {
-  id                String                  @id
-  parentId          String?
-  parent            LocationNode?           @relation("LocationHierarchy", fields: [parentId], references: [id])
-  children          LocationNode[]          @relation("LocationHierarchy")
-  type              LocationType
-  canonicalNameEn   String
-  canonicalNameBn   String
-  slug              String                  @unique
-  active            Boolean                 @default(false)
-  effectiveAt       DateTime
-  retiredAt         DateTime?
-  activationVersion Int                     @default(1)
-  aliases           LocationAlias[]
-  listings          Listing[]
-  searchDocuments   ListingSearchDocument[]
-  createdAt         DateTime                @default(now())
-  updatedAt         DateTime                @updatedAt
+  id                  String                  @id
+  parentId            String?
+  parent              LocationNode?           @relation("LocationHierarchy", fields: [parentId], references: [id])
+  children            LocationNode[]          @relation("LocationHierarchy")
+  type                LocationType
+  canonicalNameEn     String
+  canonicalNameBn     String
+  slug                String                  @unique
+  active              Boolean                 @default(false)
+  effectiveAt         DateTime
+  retiredAt           DateTime?
+  activationVersion   Int                     @default(1)
+  aliases             LocationAlias[]
+  listings            Listing[]
+  searchDocuments     ListingSearchDocument[]
+  interactionRequests InteractionRequest[]
+  requirements        RequirementPost[]
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
 
   @@index([parentId, active])
   @@index([type, active])
@@ -353,52 +429,56 @@ model LocationAlias {
 }
 
 model Listing {
-  id                          String                  @id
-  slug                        String                  @unique
-  version                     Int                     @default(1)
-  titleEn                     String                  @default("")
-  titleBn                     String                  @default("")
-  descriptionEn               String                  @default("")
-  descriptionBn               String                  @default("")
+  id                          String                      @id
+  slug                        String                      @unique
+  version                     Int                         @default(1)
+  titleEn                     String                      @default("")
+  titleBn                     String                      @default("")
+  descriptionEn               String                      @default("")
+  descriptionBn               String                      @default("")
   categoryId                  String
-  category                    Category                @relation(fields: [categoryId], references: [id])
+  category                    Category                    @relation(fields: [categoryId], references: [id])
   categoryVersionId           String
-  categoryVersion             CategoryVersion         @relation(fields: [categoryVersionId], references: [id])
+  categoryVersion             CategoryVersion             @relation(fields: [categoryVersionId], references: [id])
   status                      ListingStatus
-  mode                        ListingMode             @default(BUY)
+  mode                        ListingMode                 @default(BUY)
   priceAmountMinor            BigInt?
-  currency                    String                  @default("BDT")
+  currency                    String                      @default("BDT")
   pricePeriod                 PricePeriod?
   publicLocationId            String?
-  publicLocation              LocationNode?           @relation(fields: [publicLocationId], references: [id])
-  publicLocationEn            String                  @default("")
-  publicLocationBn            String                  @default("")
+  publicLocation              LocationNode?               @relation(fields: [publicLocationId], references: [id])
+  publicLocationEn            String                      @default("")
+  publicLocationBn            String                      @default("")
   publicAttributes            Json
   sellerType                  SellerType
   freshnessAt                 DateTime
   publishedAt                 DateTime?
   expiresAt                   DateTime?
   imagePath                   String
-  testDataClass               TestDataClass           @default(DEMONSTRATION)
-  origin                      ListingOrigin           @default(SEEDED)
+  testDataClass               TestDataClass               @default(DEMONSTRATION)
+  origin                      ListingOrigin               @default(SEEDED)
   ownerUserId                 String?
-  ownerUser                   UserAccount?            @relation("IndividualListingOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerUser                   UserAccount?                @relation("IndividualListingOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
   ownerOrganizationId         String?
-  ownerOrganization           Organization?           @relation("OrganizationListingOwner", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  ownerOrganization           Organization?               @relation("OrganizationListingOwner", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
   createdByUserId             String?
-  createdByUser               UserAccount?            @relation("ListingCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdByUser               UserAccount?                @relation("ListingCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   versions                    ListingVersion[]
   idempotencyRecords          IdempotencyRecord[]
   outboxEvents                OutboxEvent[]
   searchDocument              ListingSearchDocument?
   reviewCases                 ListingReviewCase[]
   reviewDecisions             ListingReviewDecision[]
+  savedBy                     SavedListing[]
+  interactionRequests         InteractionRequest[]
+  conversationMessages        ConversationMessage[]
+  seededSellerContext         SeededListingSellerContext?
   approvedSubmissionVersionId String?
   publicationDecisionId       String?
   publicationVersionId        String?
   publicProjectionVersion     Int?
-  createdAt                   DateTime                @default(now())
-  updatedAt                   DateTime                @updatedAt
+  createdAt                   DateTime                    @default(now())
+  updatedAt                   DateTime                    @updatedAt
 
   @@unique([id, approvedSubmissionVersionId, publicationDecisionId, publicationVersionId, publicProjectionVersion])
   @@index([status, categoryId, publicLocationId])
@@ -408,20 +488,22 @@ model Listing {
 }
 
 model ListingVersion {
-  id                      String                  @id
-  listingId               String
-  listing                 Listing                 @relation(fields: [listingId], references: [id], onDelete: Cascade)
-  version                 Int
-  kind                    ListingVersionKind
-  categoryVersionId       String
-  categoryVersion         CategoryVersion         @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
-  snapshot                Json
-  createdByUserId         String
-  createdByUser           UserAccount             @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
-  submissionReviewCase    ListingReviewCase?      @relation("ReviewCaseSubmissionVersion")
-  reviewedDecisions       ListingReviewDecision[] @relation("ReviewedSubmissionVersion")
-  resultingReviewDecision ListingReviewDecision?  @relation("ResultingListingVersion")
-  createdAt               DateTime                @default(now())
+  id                             String                  @id
+  listingId                      String
+  listing                        Listing                 @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  version                        Int
+  kind                           ListingVersionKind
+  categoryVersionId              String
+  categoryVersion                CategoryVersion         @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
+  snapshot                       Json
+  createdByUserId                String
+  createdByUser                  UserAccount             @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  submissionReviewCase           ListingReviewCase?      @relation("ReviewCaseSubmissionVersion")
+  reviewedDecisions              ListingReviewDecision[] @relation("ReviewedSubmissionVersion")
+  resultingReviewDecision        ListingReviewDecision?  @relation("ResultingListingVersion")
+  approvedInteractionRequests    InteractionRequest[]    @relation("InteractionApprovedSubmission")
+  publicationInteractionRequests InteractionRequest[]    @relation("InteractionPublicationVersion")
+  createdAt                      DateTime                @default(now())
 
   @@unique([listingId, version])
   @@unique([id, listingId])
@@ -535,6 +617,7 @@ model ListingReviewDecision {
   policyVersion               String
   resultingListingVersionId   String?                       @unique
   resultingListingVersion     ListingVersion?               @relation("ResultingListingVersion", fields: [resultingListingVersionId], references: [id], onDelete: Restrict)
+  interactionRequests         InteractionRequest[]
   createdAt                   DateTime                      @default(now())
 
   @@unique([id, reviewedSubmissionVersionId, resultingListingVersionId, listingId])
@@ -617,4 +700,262 @@ model ListingSearchDocument {
 
   @@index([categoryId, publicationState])
   @@index([freshnessAt])
+}
+
+model SavedListing {
+  id        String      @id
+  userId    String
+  user      UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listingId String
+  listing   Listing     @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  createdAt DateTime    @default(now())
+
+  @@unique([userId, listingId])
+  @@index([userId, createdAt, id])
+}
+
+model SeededListingSellerContext {
+  listingId            String        @id
+  listing              Listing       @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  sellerUserId         String?
+  sellerUser           UserAccount?  @relation("SeededListingSellerUser", fields: [sellerUserId], references: [id], onDelete: Restrict)
+  sellerOrganizationId String?
+  sellerOrganization   Organization? @relation(fields: [sellerOrganizationId], references: [id], onDelete: Restrict)
+  managedByUserId      String
+  managedByUser        UserAccount   @relation("SeededListingManager", fields: [managedByUserId], references: [id], onDelete: Restrict)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  @@index([sellerUserId, listingId])
+  @@index([sellerOrganizationId, listingId])
+}
+
+model CategoryInteractionPolicy {
+  id                  String                   @id
+  categoryVersionId   String                   @unique
+  categoryVersion     CategoryVersion          @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
+  policyVersion       Int
+  allowedRequestTypes InteractionRequestType[]
+  requestedTimeTypes  InteractionRequestType[]
+  active              Boolean                  @default(true)
+  effectiveAt         DateTime
+  retiredAt           DateTime?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  @@unique([categoryVersionId, policyVersion])
+  @@index([active, effectiveAt])
+}
+
+model InteractionRequest {
+  id                          String                         @id
+  requesterUserId             String
+  requesterUser               UserAccount                    @relation("InteractionRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  sellerUserId                String?
+  sellerUser                  UserAccount?                   @relation("InteractionSellerUser", fields: [sellerUserId], references: [id], onDelete: Restrict)
+  sellerOrganizationId        String?
+  sellerOrganization          Organization?                  @relation("InteractionSellerOrganization", fields: [sellerOrganizationId], references: [id], onDelete: Restrict)
+  listingId                   String
+  listing                     Listing                        @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  listingOrigin               ListingOrigin
+  listingVersion              Int
+  approvedSubmissionVersionId String?
+  approvedSubmissionVersion   ListingVersion?                @relation("InteractionApprovedSubmission", fields: [approvedSubmissionVersionId], references: [id], onDelete: Restrict)
+  publicationDecisionId       String?
+  publicationDecision         ListingReviewDecision?         @relation(fields: [publicationDecisionId], references: [id], onDelete: Restrict)
+  publicationVersionId        String?
+  publicationVersion          ListingVersion?                @relation("InteractionPublicationVersion", fields: [publicationVersionId], references: [id], onDelete: Restrict)
+  publicProjectionVersion     Int?
+  categoryId                  String
+  category                    Category                       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  categoryVersionId           String
+  categoryVersion             CategoryVersion                @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
+  publicLocationId            String
+  publicLocation              LocationNode                   @relation(fields: [publicLocationId], references: [id], onDelete: Restrict)
+  listingContext              Json
+  requestType                 InteractionRequestType
+  note                        String?                        @db.VarChar(2000)
+  requestedStartAt            DateTime?
+  requestedEndAt              DateTime?
+  proposedStartAt             DateTime?
+  proposedEndAt               DateTime?
+  state                       InteractionRequestState        @default(REQUESTED)
+  version                     Int                            @default(1)
+  conversation                Conversation?
+  transitions                 InteractionRequestTransition[]
+  messages                    ConversationMessage[]
+  createdAt                   DateTime                       @default(now())
+  updatedAt                   DateTime                       @updatedAt
+
+  @@index([requesterUserId, updatedAt, id])
+  @@index([sellerUserId, updatedAt, id])
+  @@index([sellerOrganizationId, updatedAt, id])
+  @@index([listingId, createdAt])
+  @@index([state, updatedAt])
+}
+
+model InteractionRequestTransition {
+  id                  String                   @id
+  requestId           String
+  request             InteractionRequest       @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  transitionSequence  Int
+  actorUserId         String?
+  actorOrganizationId String?
+  actorSide           InteractionActorSide
+  previousState       InteractionRequestState?
+  nextState           InteractionRequestState
+  reasonCode          String?
+  safeMetadata        Json
+  occurredAt          DateTime                 @default(now())
+
+  @@unique([requestId, transitionSequence])
+  @@index([requestId, occurredAt, id])
+}
+
+model Conversation {
+  id                  String                  @id
+  requestId           String                  @unique
+  request             InteractionRequest      @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  nextMessageSequence BigInt                  @default(0)
+  lastActivityAt      DateTime                @default(now())
+  parties             ConversationParty[]
+  messages            ConversationMessage[]
+  readStates          ConversationReadState[]
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  @@index([lastActivityAt, id])
+}
+
+model ConversationParty {
+  id             String                @id
+  conversationId String
+  conversation   Conversation          @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  partyType      ConversationPartyType
+  userId         String?
+  user           UserAccount?          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  organizationId String?
+  organization   Organization?         @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  messages       ConversationMessage[]
+  createdAt      DateTime              @default(now())
+
+  @@unique([conversationId, partyType])
+  @@index([userId, conversationId])
+  @@index([organizationId, conversationId])
+}
+
+model ConversationMessage {
+  id             String             @id
+  conversationId String
+  conversation   Conversation       @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  requestId      String
+  request        InteractionRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  listingId      String
+  listing        Listing            @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  senderPartyId  String
+  senderParty    ConversationParty  @relation(fields: [senderPartyId], references: [id], onDelete: Restrict)
+  senderUserId   String
+  senderUser     UserAccount        @relation("ConversationMessageSender", fields: [senderUserId], references: [id], onDelete: Restrict)
+  sequence       BigInt
+  body           String             @db.VarChar(2000)
+  createdAt      DateTime           @default(now())
+
+  @@unique([conversationId, sequence])
+  @@index([conversationId, sequence, id])
+  @@index([requestId, createdAt])
+}
+
+model ConversationReadState {
+  id               String       @id
+  conversationId   String
+  conversation     Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  userId           String
+  user             UserAccount  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastReadSequence BigInt       @default(0)
+  readAt           DateTime     @default(now())
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@unique([conversationId, userId])
+  @@index([userId, updatedAt])
+}
+
+model RequirementPost {
+  id                         String                @id
+  ownerUserId                String
+  ownerUser                  UserAccount           @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  categoryId                 String
+  category                   Category              @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  categoryVersionId          String
+  categoryVersion            CategoryVersion       @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
+  locationId                 String
+  location                   LocationNode          @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  includeDescendantLocations Boolean               @default(false)
+  budgetMinimumMinor         BigInt
+  budgetMaximumMinor         BigInt
+  currency                   String                @default("BDT")
+  pricePeriod                PricePeriod?
+  descriptionEn              String                @default("") @db.VarChar(2000)
+  descriptionBn              String                @default("") @db.VarChar(2000)
+  expiresAt                  DateTime
+  visibility                 RequirementVisibility @default(PRIVATE)
+  state                      RequirementState      @default(DRAFT)
+  version                    Int                   @default(1)
+  createdAt                  DateTime              @default(now())
+  updatedAt                  DateTime              @updatedAt
+
+  @@index([ownerUserId, updatedAt, id])
+  @@index([state, visibility, categoryId, locationId, expiresAt, id])
+}
+
+model NotificationIntent {
+  id            String                        @id
+  sourceEventId String
+  userId        String
+  user          UserAccount                   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  channel       NotificationChannel           @default(IN_APP)
+  state         NotificationIntentState       @default(PENDING)
+  metadata      Json
+  inboxItem     NotificationInboxItem?
+  attempts      NotificationDeliveryAttempt[]
+  createdAt     DateTime                      @default(now())
+  updatedAt     DateTime                      @updatedAt
+
+  @@unique([sourceEventId, userId, channel])
+  @@index([state, updatedAt])
+}
+
+model NotificationInboxItem {
+  id            String             @id
+  intentId      String             @unique
+  intent        NotificationIntent @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  sourceEventId String
+  userId        String
+  user          UserAccount        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  eventType     String
+  titleEn       String
+  titleBn       String
+  bodyEn        String
+  bodyBn        String
+  metadata      Json
+  readAt        DateTime?
+  createdAt     DateTime           @default(now())
+
+  @@unique([userId, sourceEventId])
+  @@index([userId, readAt, createdAt, id])
+}
+
+model NotificationDeliveryAttempt {
+  id            String                    @id
+  intentId      String
+  intent        NotificationIntent        @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  attemptNumber Int
+  channel       NotificationChannel
+  state         NotificationDeliveryState
+  failureClass  String?
+  attemptedAt   DateTime                  @default(now())
+  nextRetryAt   DateTime?
+
+  @@unique([intentId, attemptNumber])
+  @@index([state, nextRetryAt])
 }
