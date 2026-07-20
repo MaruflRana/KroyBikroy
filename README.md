@@ -189,10 +189,10 @@ Draft creation, submission, resubmission, and review transitions require an `Ide
 
 The deterministic seed adds two credential-free synthetic accounts:
 
-| Purpose          | Synthetic phone | Operational role   |
-| ---------------- | --------------- | ------------------ |
-| Listing reviewer | `01700000301`   | `LISTING_REVIEWER` |
-| Operations lead  | `01700000302`   | `OPERATIONS_LEAD`  |
+| Purpose          | Synthetic phone | Operational role   | Account path                                             |
+| ---------------- | --------------- | ------------------ | -------------------------------------------------------- |
+| Listing reviewer | `01700000301`   | `LISTING_REVIEWER` | Individual seller (used to prove self-review is denied)  |
+| Operations lead  | `01700000302`   | `OPERATIONS_LEAD`  | Individual (no seller posting authority in this fixture) |
 
 They authenticate through the same local acceptance OTP configured in the current shell. The seed contains no OTP, password, raw session token, or reusable credential. Normal accounts cannot create or modify operational assignments through any public API.
 
@@ -220,7 +220,8 @@ The seed retains the original eight `PUBLISHED` public records, the Slice 2 acco
 - A user-created listing has exactly one database-enforced acting owner: an individual user or an organisation represented by an active authorised member.
 - Each material save and submission writes an immutable, category-version-pinned `ListingVersion`.
 - Submission and resubmission atomically create an immutable `SUBMISSION` version and exactly one queued review case bound to that version.
-- Seller states are `DRAFT`, `SUBMITTED`, `IN_REVIEW`, `NEEDS_REVISION`, `REJECTED`, and `PUBLISHED`. Only `DRAFT` and `NEEDS_REVISION` are editable by their valid owner context.
+- Seller transitions are `DRAFT -> SUBMITTED`, `NEEDS_REVISION -> NEEDS_REVISION` on revision saves, and `NEEDS_REVISION -> SUBMITTED` on resubmission. Reviewer transitions are `SUBMITTED -> IN_REVIEW`, then `IN_REVIEW -> NEEDS_REVISION | REJECTED | PUBLISHED`. Only `DRAFT` and `NEEDS_REVISION` are editable by their valid owner context.
+- Review cases use a separate state machine: `QUEUED -> CLAIMED -> IN_REVIEW -> NEEDS_REVISION | APPROVED | REJECTED`, with bounded release `CLAIMED -> QUEUED`; case status never substitutes for listing status.
 - Case claims use an optimistic compare-and-set. Only the assigned active reviewer can start or decide; reviewers cannot act on their own individual listing or an organisation listing where they hold membership.
 - Decisions are append-only and select an active, outcome-matching governed reason. Seller history omits reviewer identity and restricted internal notes.
 - Approval is the only path to `PUBLISHED`. Seller endpoints accept no lifecycle status and can never publish directly.

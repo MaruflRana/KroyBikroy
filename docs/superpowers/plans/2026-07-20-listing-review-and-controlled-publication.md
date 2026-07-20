@@ -27,16 +27,15 @@
 
 - `packages/domain/src/listing-review.ts` owns pure state transitions, decision validation, and reviewer-conflict rules.
 - `packages/contracts/src/listing-review.ts` owns Prisma-free seller/reviewer DTOs and operation input/output shapes.
-- `prisma/schema.prisma` and `prisma/migrations/20260720123000_listing_review_and_publication/migration.sql` own additive persistence.
+- `prisma/schema.prisma`, `prisma/migrations/20260720123000_listing_review_and_publication/migration.sql`, and `prisma/migrations/20260720143000_backfill_submitted_review_cases/migration.sql` own additive persistence and the current-main `SUBMITTED` backfill.
 - `prisma/review-seed-data.ts` owns governed reason and operational account fixtures; `prisma/seed.ts` invokes additive upserts.
 - `apps/api/src/reviews/` owns operations authorization, reason lookup, review mapping, review commands, and controllers.
-- `apps/api/src/drafts/listing-draft.mapper.ts` owns the expanded seller listing mapper; the existing draft service delegates mapping and adds only the bounded revision edit change.
-- `apps/api/src/submissions/listing-submission.service.ts` owns initial submission/resubmission, case creation, idempotency, and transaction boundaries.
-- `apps/api/src/submissions/listing-submission.controller.ts` owns `/submit` and `/resubmit` transport surfaces.
-- `apps/worker/src/listing-publication.processor.ts` owns exact-snapshot projection creation/removal; `outbox.processor.ts` retains claim/lease/fencing.
-- `apps/web/src/components/ops/` owns the operations shell, queue, case, and decision form.
-- `apps/web/src/components/seller-review-status.tsx` and `review-history.tsx` own seller state/outcome presentation without expanding the existing oversized posting component.
-- `apps/api/test/listing-review-api.test.ts`, `apps/worker/src/listing-publication.processor.test.ts`, and `apps/web/e2e/listing-review-publication.spec.ts` own focused Slice 3 acceptance coverage.
+- `apps/api/src/drafts/listing-draft.mapper.ts` owns the expanded seller listing mapper; `apps/api/src/submissions/submission-cycle.ts` owns immutable submission-version, case, audit, outbox, and projection-cleanup writes.
+- The existing draft controller retains `/submit` and `/resubmit`; the draft service owns their bounded authority, concurrency, idempotency, and transaction orchestration alongside revision edits.
+- `apps/worker/src/listing-publication.projection.ts` owns exact-snapshot projection validation and mapping; `outbox.processor.ts` retains claim/lease/fencing and applies projection creation/removal.
+- `apps/web/src/components/operations-shell.tsx` and `operations-review-clients.tsx` own the operations shell, queue, case, and decision form.
+- `apps/web/src/components/seller-review-status.tsx` owns seller status/history presentation; `posting-clients.tsx` integrates the permitted edit/preview/resubmit actions.
+- `apps/api/test/listing-review-api.test.ts`, `apps/api/test/listing-submission-review.test.ts`, `apps/worker/src/listing-publication.projection.test.ts`, and `apps/web/e2e/listing-review-publication.spec.ts` own focused Slice 3 acceptance coverage.
 
 ### Task 1: Pure review domain and transport contracts
 
@@ -143,17 +142,15 @@
 - Create: `apps/api/src/drafts/listing-draft.mapper.ts`
 - Modify: `apps/api/src/drafts/listing-drafts.service.ts`
 - Modify: `apps/api/src/drafts/listing-drafts.controller.ts`
-- Create: `apps/api/src/submissions/listing-submission.service.ts`
-- Create: `apps/api/src/submissions/listing-submission.controller.ts`
-- Create: `apps/api/src/submissions/submission-transaction.ts`
+- Create: `apps/api/src/submissions/submission-cycle.ts`
 - Modify: `apps/api/src/app.module.ts`
 - Modify: `apps/api/test/listing-drafts-api.test.ts`
 - Create: `apps/api/test/listing-submission-review.test.ts`
 
 **Interfaces:**
 
-- `ListingSubmissionService.submit(userId, listingId, key, body, mode)` accepts mode `INITIAL | RESUBMISSION` and returns `SellerListingDto`.
-- `createSubmissionCycle(transaction, listing, actorId)` creates one `SUBMISSION` version and one `QUEUED` case in the same transaction.
+- `ListingDraftsService.submit(...)` and `resubmit(...)` return `SellerListingDto` through one bounded transactional command.
+- `createSubmissionReviewCycle(transaction, input)` creates one `SUBMISSION` version and one `QUEUED` case in the same transaction.
 - Expanded mapper returns owner-visible states, permitted action, publication processing state, and no internal review fields.
 
 - [ ] **Step 1: Write failing API tests for initial case creation**
@@ -166,7 +163,7 @@
 
 - [ ] **Step 3: Extract seller mapping and implement transactional case creation**
 
-  Move mapping/snapshot helpers out of the oversized service, delegate submission to the focused service, and preserve all existing API paths/results while adding case/version/cycle/audit/outbox/idempotency writes atomically.
+  Move mapping/snapshot and cycle-write helpers out of the oversized service, then preserve all existing API paths/results while adding case/version/cycle/audit/outbox/idempotency writes atomically.
 
 - [ ] **Step 4: Write failing revision/resubmission tests**
 
@@ -186,10 +183,8 @@
 
 - Create: `apps/api/src/reviews/review-authorization.policy.ts`
 - Create: `apps/api/src/reviews/review-dto.mapper.ts`
-- Create: `apps/api/src/reviews/reason-definition.service.ts`
 - Create: `apps/api/src/reviews/listing-reviews.service.ts`
 - Create: `apps/api/src/reviews/listing-reviews.controller.ts`
-- Create: `apps/api/src/reviews/reviews.module.ts`
 - Modify: `apps/api/src/app.module.ts`
 - Create: `apps/api/test/listing-review-api.test.ts`
 
@@ -224,16 +219,14 @@
 **Files:**
 
 - Create: `apps/api/src/reviews/listing-review-decision.service.ts`
-- Create: `apps/api/src/reviews/listing-publication.service.ts`
 - Modify: `apps/api/src/reviews/listing-reviews.controller.ts`
-- Modify: `apps/api/src/reviews/reviews.module.ts`
+- Modify: `apps/api/src/app.module.ts`
 - Modify: `apps/api/test/listing-review-api.test.ts`
-- Create: `apps/api/test/listing-publication-api.test.ts`
 
 **Interfaces:**
 
 - `ListingReviewDecisionService.decide(userId, caseId, key, input)` accepts only `expectedCaseVersion`, `reviewedSubmissionVersionId`, `decisionType`, `reasonCode`, and `internalNote`.
-- `ListingPublicationService.approve(transaction, context)` changes authoritative state and writes `listing.published.v1` without touching `ListingSearchDocument`.
+- `ListingReviewDecisionService` keeps approval in the same decision transaction, changes authoritative state, and writes `listing.published.v1` without touching `ListingSearchDocument`.
 
 - [ ] **Step 1: Write failing decision-validation tests**
 
@@ -257,14 +250,14 @@
 
 - [ ] **Step 6: Verify all decision/approval tests**
 
-  Run `pnpm exec vitest run apps/api/test/listing-review-api.test.ts apps/api/test/listing-publication-api.test.ts` and require zero failures.
+  Run `pnpm exec vitest run apps/api/test/listing-review-api.test.ts` and require zero failures.
 
 ### Task 7: Fenced public projection and visibility gate
 
 **Files:**
 
-- Create: `apps/worker/src/listing-publication.processor.ts`
-- Create: `apps/worker/src/listing-publication.processor.test.ts`
+- Create: `apps/worker/src/listing-publication.projection.ts`
+- Create: `apps/worker/src/listing-publication.projection.test.ts`
 - Modify: `apps/worker/src/outbox.processor.ts`
 - Modify: `apps/worker/src/outbox.processor.test.ts`
 - Modify: `apps/worker/src/search-projection.processor.ts`
@@ -272,11 +265,11 @@
 - Modify: `apps/api/src/listings/listings.service.ts`
 - Modify: `apps/api/src/listings/public-listing.mapper.ts`
 - Modify: `apps/api/test/public-marketplace.spec.ts`
-- Modify: `apps/api/test/listing-publication-api.test.ts`
+- Modify: `apps/api/test/listing-review-api.test.ts`
 
 **Interfaces:**
 
-- `processListingPublicationEvent(database, eventId, claimedAttemptCount)` handles `listing.published.v1` and non-public cleanup with attempt-count fencing.
+- `OutboxProcessor` handles `listing.published.v1` and non-public cleanup with attempt-count fencing.
 - `projectionFromReviewedSnapshot(snapshot, context)` returns only `ListingSearchDocument` allowlisted fields.
 
 - [ ] **Step 1: Write failing worker tests**
@@ -285,7 +278,7 @@
 
 - [ ] **Step 2: Verify worker red state**
 
-  Run `pnpm exec vitest run apps/worker/src/listing-publication.processor.test.ts` and confirm the processor is missing.
+  Run `pnpm exec vitest run apps/worker/src/listing-publication.projection.test.ts` and confirm the projection builder is missing.
 
 - [ ] **Step 3: Implement projection processing**
 
@@ -297,16 +290,15 @@
 
 - [ ] **Step 5: Gate public detail on the current projection and verify green**
 
-  Require an active matching search document in detail queries and retain the existing public DTO. Run `pnpm exec vitest run apps/worker/src/listing-publication.processor.test.ts apps/worker/src/outbox.processor.test.ts apps/api/test/public-marketplace.spec.ts apps/api/test/listing-publication-api.test.ts`.
+  Require an active matching search document in detail queries and retain the existing public DTO. Run `pnpm exec vitest run apps/worker/src/listing-publication.projection.test.ts apps/worker/src/outbox.processor.test.ts apps/api/test/public-marketplace.spec.ts apps/api/test/listing-review-api.test.ts`.
 
 ### Task 8: OpenAPI and stable error-contract coverage
 
 **Files:**
 
-- Create: `apps/api/src/reviews/review-openapi.schemas.ts`
 - Modify: `apps/api/src/common/openapi.schemas.ts`
 - Modify: `apps/api/src/reviews/listing-reviews.controller.ts`
-- Modify: `apps/api/src/submissions/listing-submission.controller.ts`
+- Modify: `apps/api/src/drafts/listing-drafts.controller.ts`
 - Modify: `apps/api/test/private-openapi.test.ts`
 
 **Interfaces:**
@@ -334,15 +326,12 @@
 
 **Files:**
 
-- Create: `apps/web/src/components/ops/ops-shell.tsx`
-- Create: `apps/web/src/components/ops/review-queue-client.tsx`
-- Create: `apps/web/src/components/ops/review-case-client.tsx`
-- Create: `apps/web/src/components/ops/review-decision-form.tsx`
+- Create: `apps/web/src/components/operations-shell.tsx`
+- Create: `apps/web/src/components/operations-review-clients.tsx`
 - Create: `apps/web/src/components/seller-review-status.tsx`
-- Create: `apps/web/src/components/review-history.tsx`
 - Modify: `apps/web/src/components/posting-clients.tsx`
 - Modify: `apps/web/src/lib/private-copy.ts`
-- Create: `apps/web/src/lib/review-copy.ts`
+- Create: `apps/web/src/lib/listing-status-route.ts`
 - Create: `apps/web/src/app/ops/page.tsx`
 - Create: `apps/web/src/app/ops/listing-reviews/page.tsx`
 - Create: `apps/web/src/app/ops/listing-reviews/[caseId]/page.tsx`

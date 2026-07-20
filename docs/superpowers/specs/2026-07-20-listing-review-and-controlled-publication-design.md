@@ -137,7 +137,7 @@ Claim, start, release, decision, and resubmission use actor/command/key uniquene
 
 ## Migration and seed strategy
 
-One additive migration adds enum values, review enums/tables/relations/indexes, and any version-scoped outbox/idempotency support required by the models. No merged migration is edited. PostgreSQL constraints enforce exact submission uniqueness, cycle uniqueness, one decision per case, and reason version uniqueness.
+Two additive migrations are used. The first adds enum values, review enums/tables/relations/indexes, and version-scoped outbox/idempotency support; the second safely backfills a queued case for any pre-Slice 3 user-created `SUBMITTED` listing by binding it to its exact existing `SUBMISSION` version. No merged migration is edited. PostgreSQL constraints enforce exact submission uniqueness, cycle uniqueness, one decision per case, and reason version uniqueness.
 
 Seed adds nine version-1 governed reason definitions, one credential-free synthetic reviewer account, one credential-free synthetic operations-lead account, their dedicated role assignments, and synthetic phone identities used only to locate those accounts through the existing acceptance OTP adapter. It stores no OTP, password, session, token, real identity, document, address, or raw private data. Upserts are additive and do not rewrite decisions, cases, user-created listings, or unrelated assignments.
 
