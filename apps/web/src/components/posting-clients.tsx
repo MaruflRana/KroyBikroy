@@ -224,6 +224,40 @@ interface DraftForm {
   publicAttributes: Record<string, string | boolean>;
 }
 
+interface DraftRecovery {
+  baseVersion: number;
+  form: DraftForm;
+}
+
+function parseDraftRecovery(value: unknown): DraftRecovery | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const form = record.form;
+  if (typeof form !== "object" || form === null || Array.isArray(form)) return null;
+  const fields = form as Record<string, unknown>;
+  const publicAttributes = fields.publicAttributes;
+  if (
+    !Number.isInteger(record.baseVersion) ||
+    typeof fields.titleEn !== "string" ||
+    typeof fields.titleBn !== "string" ||
+    typeof fields.descriptionEn !== "string" ||
+    typeof fields.descriptionBn !== "string" ||
+    typeof fields.priceTaka !== "string" ||
+    typeof fields.pricePeriod !== "string" ||
+    !["FIXED", "HOUR", "DAY", "WEEK", "MONTH", "YEAR"].includes(fields.pricePeriod) ||
+    typeof fields.publicLocationId !== "string" ||
+    typeof publicAttributes !== "object" ||
+    publicAttributes === null ||
+    Array.isArray(publicAttributes) ||
+    Object.values(publicAttributes).some(
+      (field) => typeof field !== "string" && typeof field !== "boolean",
+    )
+  ) {
+    return null;
+  }
+  return value as DraftRecovery;
+}
+
 function formFromDraft(draft: ListingDraftDto): DraftForm {
   return {
     titleEn: draft.title.en,
@@ -280,6 +314,40 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const queuedForm = useRef<DraftForm | null>(null);
   const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
   const navigationInProgress = useRef(false);
+  const recoveryBlocked = useRef(false);
+  const recoveryStorageKey = `kroybikroy:draft-recovery:${draftId}`;
+
+  function clearDraftRecovery(): void {
+    try {
+      window.sessionStorage.removeItem(recoveryStorageKey);
+    } catch {
+      // Session storage can be unavailable in hardened browser modes.
+    }
+  }
+
+  function storeDraftRecovery(): void {
+    const currentDraft = draftRef.current;
+    const currentForm = formRef.current;
+    if (!currentDraft || !currentForm) return;
+    try {
+      window.sessionStorage.setItem(
+        recoveryStorageKey,
+        JSON.stringify({ baseVersion: currentDraft.version, form: currentForm }),
+      );
+    } catch {
+      // The in-memory save still runs when session storage is unavailable.
+    }
+  }
+
+  function readDraftRecovery(): DraftRecovery | null {
+    try {
+      const serialized = window.sessionStorage.getItem(recoveryStorageKey);
+      return serialized ? parseDraftRecovery(JSON.parse(serialized) as unknown) : null;
+    } catch {
+      clearDraftRecovery();
+      return null;
+    }
+  }
 
   async function load() {
     try {
@@ -291,14 +359,27 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         router.replace(`/post/${draftId}/submitted?lang=${locale}`);
         return;
       }
-      const loadedForm = formFromDraft(loadedDraft);
-      lastSaved.current = JSON.stringify(savePayload(loadedForm, loadedDraft));
+      const serverForm = formFromDraft(loadedDraft);
+      const serverSerialization = JSON.stringify(savePayload(serverForm, loadedDraft));
+      const recovery = readDraftRecovery();
+      let loadedForm = serverForm;
+      let recoveryConflict = false;
+      if (recovery) {
+        const recoverySerialization = JSON.stringify(savePayload(recovery.form, loadedDraft));
+        if (recoverySerialization === serverSerialization) clearDraftRecovery();
+        else {
+          loadedForm = recovery.form;
+          recoveryConflict = recovery.baseVersion !== loadedDraft.version;
+        }
+      }
+      recoveryBlocked.current = recoveryConflict;
+      lastSaved.current = serverSerialization;
       draftRef.current = loadedDraft;
       formRef.current = loadedForm;
       setDraft(loadedDraft);
       setConfiguration(loadedConfiguration);
       setForm(loadedForm);
-      setSaveState("saved");
+      setSaveState(recoveryConflict ? "conflict" : loadedForm === serverForm ? "saved" : "saving");
     } catch (caught) {
       handlePrivateError(caught);
     }
@@ -336,6 +417,8 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
           );
           lastSaved.current = serialized;
           draftRef.current = saved;
+          recoveryBlocked.current = false;
+          clearDraftRecovery();
           setDraft(saved);
           latestSaved = saved;
         } catch (caught) {
@@ -378,7 +461,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }
 
   useEffect(() => {
-    if (!form || !draft) return;
+    if (!form || !draft || recoveryBlocked.current) return;
     const serialized = JSON.stringify(savePayload(form, draft));
     if (serialized === lastSaved.current) return;
     setSaveState("saving");
@@ -441,10 +524,17 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         };
       }
     ).navigation;
+    const supportsPrecommit =
+      typeof (window as unknown as { NavigationPrecommitController?: unknown })
+        .NavigationPrecommitController === "function";
+    const editorUrl = window.location.href;
     const flushBeforeHistoryTraversal = (event: Event) => {
       const navigationEvent = event as Event & {
         canIntercept?: boolean;
-        intercept?(options: { precommitHandler: () => Promise<void> }): void;
+        intercept?(options: {
+          handler?: () => Promise<void>;
+          precommitHandler?: () => Promise<void>;
+        }): void;
         navigationType?: string;
       };
       if (
@@ -454,16 +544,34 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       ) {
         return;
       }
+      if (supportsPrecommit) {
+        navigationEvent.intercept({
+          precommitHandler: async () => {
+            if (!(await flushBeforeNavigation())) {
+              throw new DOMException("Draft save failed before history traversal.", "AbortError");
+            }
+          },
+        });
+        return;
+      }
+      storeDraftRecovery();
       navigationEvent.intercept({
-        precommitHandler: async () => {
-          if (!(await flushBeforeNavigation())) {
-            throw new DOMException("Draft save failed before history traversal.", "AbortError");
-          }
+        handler: async () => {
+          if (await flushBeforeNavigation()) clearDraftRecovery();
+          else window.location.replace(editorUrl);
         },
       });
     };
-    navigationApi?.addEventListener("navigate", flushBeforeHistoryTraversal);
-    return () => navigationApi?.removeEventListener("navigate", flushBeforeHistoryTraversal);
+    if (!navigationApi) {
+      const preserveBeforeLegacyTraversal = () => {
+        storeDraftRecovery();
+        void flushBeforeNavigation();
+      };
+      window.addEventListener("popstate", preserveBeforeLegacyTraversal);
+      return () => window.removeEventListener("popstate", preserveBeforeLegacyTraversal);
+    }
+    navigationApi.addEventListener("navigate", flushBeforeHistoryTraversal);
+    return () => navigationApi.removeEventListener("navigate", flushBeforeHistoryTraversal);
   }, [draft?.id]);
 
   function updateAttribute(fieldId: string, value: string | boolean) {
@@ -507,7 +615,15 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         </p>
       </div>
       {saveState === "conflict" ? (
-        <button className="secondary-action" onClick={() => void load()} type="button">
+        <button
+          className="secondary-action"
+          onClick={() => {
+            clearDraftRecovery();
+            recoveryBlocked.current = false;
+            void load();
+          }}
+          type="button"
+        >
           {t.reload}
         </button>
       ) : null}

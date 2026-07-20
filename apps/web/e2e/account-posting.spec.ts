@@ -152,6 +152,56 @@ test.describe("authenticated seller journey", () => {
     await page.getByRole("button", { name: "Leave and resume later" }).click();
     await page.getByRole("link", { name: "Resume draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
+
+    await page.evaluate(() => {
+      Object.defineProperty(window, "NavigationPrecommitController", {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    let failFallbackSave = true;
+    await page.route("**/api/v1/listing-drafts/*", async (route) => {
+      if (route.request().method() === "PATCH" && failFallbackSave) {
+        failFallbackSave = false;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: {
+              code: "test.fallback_save_unavailable",
+              messageKey: "errors.test.fallbackSaveUnavailable",
+              requestId: "synthetic-fallback-request",
+              fieldErrors: [],
+              retryable: true,
+            },
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    const fallbackDescription = `${retryDescription} WebKit-compatible recovery also persists.`;
+    await page.getByLabel("Description (English)").fill(fallbackDescription);
+    const failedFallbackSave = page.waitForResponse(
+      (response) =>
+        response.status() === 503 &&
+        response.request().method() === "PATCH" &&
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+    );
+    const recoveredFallbackSave = page.waitForResponse(
+      (response) =>
+        response.ok() &&
+        response.request().method() === "PATCH" &&
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+    );
+    await page.evaluate(() => window.history.back());
+    await failedFallbackSave;
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    await expect(page.getByLabel("Description (English)")).toHaveValue(fallbackDescription);
+    await recoveredFallbackSave;
+    await page.unroute("**/api/v1/listing-drafts/*");
     await page.getByLabel("Price (BDT)").fill("25000");
     await page.getByLabel("Price period").selectOption("MONTH");
     await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");
