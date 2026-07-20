@@ -216,8 +216,69 @@ test.describe("authenticated seller journey", () => {
     );
     expect(conflictPatchCount).toBe(0);
     await page.unroute("**/api/v1/listing-drafts/*");
+
+    let markConflictReloadStarted: () => void = () => undefined;
+    let releaseConflictReload: () => void = () => undefined;
+    const conflictReloadStarted = new Promise<void>((resolve) => {
+      markConflictReloadStarted = resolve;
+    });
+    const mayFinishConflictReload = new Promise<void>((resolve) => {
+      releaseConflictReload = resolve;
+    });
+    let conflictReloadCount = 0;
+    await page.route("**/api/v1/listing-drafts/*", async (route) => {
+      if (route.request().method() === "PATCH") conflictPatchCount += 1;
+      if (route.request().method() !== "GET") {
+        await route.continue();
+        return;
+      }
+      conflictReloadCount += 1;
+      if (conflictReloadCount !== 1) {
+        await route.continue();
+        return;
+      }
+      markConflictReloadStarted();
+      await mayFinishConflictReload;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "test.conflict_reload_unavailable",
+            messageKey: "errors.test.conflictReloadUnavailable",
+            requestId: "synthetic-conflict-reload-request",
+            fieldErrors: [],
+            retryable: true,
+          },
+        }),
+      });
+    });
+    const failedConflictReload = page.waitForResponse(
+      (response) =>
+        response.status() === 503 &&
+        response.request().method() === "GET" &&
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+    );
+    await page.getByRole("button", { name: "Reload draft" }).click();
+    await conflictReloadStarted;
+    await page.getByRole("button", { name: "Leave and resume later" }).click();
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    expect(conflictPatchCount).toBe(0);
+    releaseConflictReload();
+    await failedConflictReload;
+    await expect(
+      page.getByText("This draft changed elsewhere. Reload it before continuing."),
+    ).toBeVisible();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(conflictDescription);
+    await page.getByRole("button", { name: "Leave and resume later" }).click();
+    await page.waitForTimeout(500);
+    expect(conflictPatchCount).toBe(0);
     await page.getByRole("button", { name: "Reload draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
+    await page.unroute("**/api/v1/listing-drafts/*");
 
     await page.evaluate(() =>
       window.sessionStorage.setItem("kroybikroy:test:disable-precommit", "true"),

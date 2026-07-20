@@ -373,19 +373,20 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     }
   }
 
-  async function load() {
+  async function load({ discardRecovery = false }: { discardRecovery?: boolean } = {}) {
     try {
       const [loadedDraft, loadedConfiguration] = await Promise.all([
         privateApi<ListingDraftDto>(`/listing-drafts/${encodeURIComponent(draftId)}`),
         privateApi<PostingConfigurationDto>("/posting/configuration"),
       ]);
       if (loadedDraft.status === "SUBMITTED") {
+        if (discardRecovery) clearDraftRecovery();
         router.replace(`/post/${draftId}/submitted?lang=${locale}`);
         return;
       }
       const serverForm = formFromDraft(loadedDraft);
       const serverSerialization = JSON.stringify(savePayload(serverForm, loadedDraft));
-      const recovery = readDraftRecovery();
+      const recovery = discardRecovery ? null : readDraftRecovery();
       let loadedForm = serverForm;
       let recoveryConflict = false;
       if (recovery) {
@@ -404,6 +405,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       setConfiguration(loadedConfiguration);
       setForm(loadedForm);
       setSaveState(recoveryConflict ? "conflict" : loadedForm === serverForm ? "saved" : "saving");
+      if (discardRecovery) clearDraftRecovery();
     } catch (caught) {
       handlePrivateError(caught);
     }
@@ -649,9 +651,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         <button
           className="secondary-action"
           onClick={() => {
-            clearDraftRecovery();
-            recoveryBlocked.current = false;
-            void load();
+            void load({ discardRecovery: true });
           }}
           type="button"
         >
