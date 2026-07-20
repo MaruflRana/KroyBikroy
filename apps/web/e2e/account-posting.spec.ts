@@ -228,7 +228,13 @@ test.describe("authenticated seller journey", () => {
     let conflictReloadCount = 0;
     await page.route("**/api/v1/listing-drafts/*", async (route) => {
       if (route.request().method() === "PATCH") conflictPatchCount += 1;
-      if (route.request().method() !== "GET") {
+      await route.continue();
+    });
+    await page.route("**/api/v1/seller/listings/*", async (route) => {
+      if (
+        route.request().method() !== "GET" ||
+        !route.request().url().includes(`/api/v1/seller/listings/${draftId}`)
+      ) {
         await route.continue();
         return;
       }
@@ -257,7 +263,7 @@ test.describe("authenticated seller journey", () => {
       (response) =>
         response.status() === 503 &&
         response.request().method() === "GET" &&
-        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+        response.url().includes(`/api/v1/seller/listings/${draftId}`),
     );
     await page.getByRole("button", { name: "Reload draft" }).click();
     await conflictReloadStarted;
@@ -279,6 +285,7 @@ test.describe("authenticated seller journey", () => {
     await page.getByRole("button", { name: "Reload draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
     await page.unroute("**/api/v1/listing-drafts/*");
+    await page.unroute("**/api/v1/seller/listings/*");
 
     await page.evaluate(() =>
       window.sessionStorage.setItem("kroybikroy:test:disable-precommit", "true"),
