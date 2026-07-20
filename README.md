@@ -1,6 +1,6 @@
 # KroyBikroy
 
-KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. This repository implements the approved first public slice: homepage discovery, canonical location selection, English/Bangla/Banglish search, category and location filters, zero-result rescue, and public-safe listing detail pages.
+KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. It now includes the approved public marketplace foundation plus Slice 2 account access and guided listing drafts: phone verification, role-aware onboarding, private autosaved drafts, preview, review submission, and a seller workspace.
 
 All included marketplace records are synthetic and visibly labelled **“Demonstration data.”** This slice does not claim that users, sellers, products, properties, or documents are verified.
 
@@ -74,19 +74,26 @@ pnpm test:architecture
 pnpm exec playwright install chromium
 ```
 
-`pnpm db:seed` is deterministic and refuses to run when `NODE_ENV=production`.
+`pnpm db:seed` is deterministic, upserts only stable demonstration fixtures, preserves unrelated data, and refuses to run when `NODE_ENV=production`. `pnpm db:seed:verify` exercises that preservation guarantee with a temporary sentinel account.
 
 ## Public routes
 
-| Route                            | Approved screen / behavior                               |
-| -------------------------------- | -------------------------------------------------------- |
-| `/`                              | PUB-001 responsive homepage                              |
-| `/locations`                     | PUB-002 canonical location selector and familiar aliases |
-| Homepage/search input            | PUB-003 live search suggestions                          |
-| `/search`                        | PUB-004 results, category/location filters, and sorting  |
-| `/search?q=...` with no match    | PUB-005 zero-result rescue                               |
-| `/listing/[slug]`                | PUB-006 public-safe category-specific detail             |
-| `/post`, `/messages`, `/account` | Honest later-slice boundary pages                        |
+| Route                           | Approved screen / behavior                               |
+| ------------------------------- | -------------------------------------------------------- |
+| `/`                             | PUB-001 responsive homepage                              |
+| `/locations`                    | PUB-002 canonical location selector and familiar aliases |
+| Homepage/search input           | PUB-003 live search suggestions                          |
+| `/search`                       | PUB-004 results, category/location filters, and sorting  |
+| `/search?q=...` with no match   | PUB-005 zero-result rescue                               |
+| `/listing/[slug]`               | PUB-006 public-safe category-specific detail             |
+| `/messages`                     | Honest later-slice boundary page                         |
+| `/sign-in`, `/verify-phone`     | Phone access and OTP verification                        |
+| `/onboarding`                   | Individual, seller, or professional onboarding           |
+| `/account`, `/account/security` | Account summary and revocable sessions                   |
+| `/post`, `/post/new`            | Draft list, intent, and category selection               |
+| `/post/[draftId]`               | Dynamic details, public location, privacy, and autosave  |
+| `/post/[draftId]/preview`       | Exact saved public-representation preview                |
+| `/seller`, `/seller/listings`   | Seller overview and private listing workspace            |
 
 Use `?lang=bn` for Bangla interface content. Selected canonical locations are carried as `location` and a public label, while the API applies descendant-aware filtering through the search projection.
 
@@ -101,10 +108,95 @@ All public JSON endpoints are under `/api/v1`:
 - `GET /search?q=...&category=...&location=...&sort=...`
 - `GET /listings/:slug`
 
-Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected server details are logged locally but not returned to public clients.
+Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures log only the safe exception class; exception messages and request secrets are neither logged nor returned to clients.
 
 ## Demonstration coverage
 
 The deterministic seed provides one published record for each approved representative area: residential property rent, property sale, land/plot, mobile/electronics, vehicle, service, job, and rental item. Locations include several Dhaka areas, Purbachal in Narayanganj, and Agrabad in Chattogram to exercise the nationwide-ready hierarchy.
 
 No real personal information, NID information, exact private address, real phone number, ownership document, or evidence reference is included.
+
+## Acceptance-only phone verification
+
+No SMS provider is connected in this slice. Local development and browser acceptance tests use a deterministic adapter only when it is explicitly enabled. There is no default OTP and no value is committed.
+
+From PowerShell, after copying `.env.example`, configure the current process without writing the values to a file:
+
+```powershell
+$env:WEB_ORIGIN = "http://localhost:3000"
+$env:AUTH_OTP_MODE = "acceptance"
+$env:ACCEPTANCE_OTP_CODE = Read-Host "Enter a local-only 6 to 10 digit acceptance OTP"
+$otpSecretBytes = New-Object byte[] 32
+$otpRandom = [Security.Cryptography.RandomNumberGenerator]::Create()
+$otpRandom.GetBytes($otpSecretBytes)
+$otpRandom.Dispose()
+$env:AUTH_OTP_HASH_SECRET = -join ($otpSecretBytes | ForEach-Object { $_.ToString("x2") })
+pnpm dev
+```
+
+Use the value you entered when the verification screen asks for the code. Keep this shell local. Do not save, commit, paste into logs, or share either value. Starting with `NODE_ENV=production` while `AUTH_OTP_MODE=acceptance` fails immediately by design.
+
+To run browser acceptance tests in the same PowerShell session:
+
+```powershell
+docker compose up -d
+pnpm db:migrate
+pnpm db:seed
+pnpm test:e2e
+```
+
+Set `AUTH_OTP_MODE=disabled` when account access is not being exercised.
+
+## Account and posting API
+
+All endpoints remain under `/api/v1`. Public endpoints are unchanged. The private surface adds:
+
+- `POST /auth/otp/challenges`
+- `POST /auth/otp/verifications`
+- `GET /auth/me`
+- `POST /auth/logout`
+- `GET /auth/sessions`
+- `DELETE /auth/sessions/:sessionId`
+- `GET /account`
+- `PATCH /account`
+- `POST /organizations`
+- `GET /organizations`
+- `POST /organizations/:organizationId/select`
+- `GET /posting/configuration`
+- `POST /listing-drafts`
+- `GET /listing-drafts`
+- `GET /listing-drafts/:id`
+- `PATCH /listing-drafts/:id`
+- `POST /listing-drafts/:id/submit`
+- `GET /seller/listings`
+- `GET /seller/listings/:id`
+
+Draft creation and submission require an `Idempotency-Key` header. Draft updates require `expectedVersion`; stale saves receive HTTP `409` with the current version in the stable error envelope. Authenticated mutations require both the configured browser origin and the session-bound CSRF token.
+
+## Database lifecycle
+
+The published initial migration is unchanged. Apply the additive Slice 2 migrations and upsert deterministic synthetic data with:
+
+```powershell
+pnpm install
+docker compose config
+docker compose up -d
+pnpm db:migrate
+pnpm db:seed
+```
+
+The seed retains the original eight `PUBLISHED` public records and adds three credential-free synthetic account paths plus one synthetic organisation. Re-running it never deletes unrelated accounts, drafts, history, audit records, or outbox data. Acceptance credentials always come from the local environment, never the seed.
+
+## Security and lifecycle guarantees
+
+- Bangladesh phones are normalized on the server; OTP challenges are hashed, short-lived, single-use, attempt-limited, and resend-limited.
+- Session tokens are cryptographically random. Only their hashes are stored; raw values exist only in `HttpOnly`, `SameSite=Lax` cookies (`Secure` in production).
+- Sessions expire and can be inspected, revoked, or signed out. Authentication tokens are never stored in browser local storage.
+- A user-created listing has exactly one database-enforced acting owner: an individual user or an organisation represented by an active authorised member.
+- Each material save and submission writes an immutable, category-version-pinned `ListingVersion`.
+- Submission changes `DRAFT` to `SUBMITTED` only and atomically writes an audit event, idempotency result, and outbox event.
+- `DRAFT` and `SUBMITTED` are private and never enter public search. No seller endpoint can set `PUBLISHED`.
+
+## Intentional Slice 2 exclusions
+
+Media upload, evidence submission, verification, review/moderation operations, messaging, invitations, billing, payments, private exact addresses, exact coordinates, real contact information, and direct publication are not implemented. Preview uses the existing category demonstration illustration and states that media is incomplete. Submitted listings remain private and read-only until a future authorised review/revision slice.

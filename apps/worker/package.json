@@ -17,6 +17,7 @@
     "@nestjs/bullmq": "11.0.4",
     "@nestjs/common": "11.1.28",
     "@nestjs/core": "11.1.28",
+    "@prisma/client": "6.19.1",
     "bullmq": "5.80.9",
     "dotenv": "17.4.2",
     "ioredis": "5.11.1",

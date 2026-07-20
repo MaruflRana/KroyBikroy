@@ -100,3 +100,49 @@ export interface ApiErrorEnvelope {
     currentVersion?: number;
   };
 }
+
+export interface CategoryAttributeFieldDto {
+  id: string;
+  type: "string" | "enum" | "number" | "boolean";
+  required: boolean;
+  public: true;
+  label: LocalizedText;
+  allowedValues?: string[];
+  allowedValueLabels?: Record<string, LocalizedText>;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+}
+
+export interface ListingDraftDto {
+  id: string;
+  version: number;
+  status: "DRAFT" | "SUBMITTED";
+  intent: "BUY" | "RENT" | "SERVICE" | "JOB";
+  title: LocalizedText;
+  description: LocalizedText;
+  category: PublicCategorySummary & {
+    versionId: string;
+    attributeSchema: { version: 1; fields: CategoryAttributeFieldDto[] };
+  };
+  price: PublicListingPrice | null;
+  publicLocation: PublicLocationSummary | null;
+  publicAttributes: Record<string, string | number | boolean>;
+  sellerType: SellerType;
+  owner: { type: "INDIVIDUAL" | "ORGANIZATION"; id: string };
+  imagePath: string;
+  mediaNotice: LocalizedText;
+  updatedAt: string;
+  testDataLabel: "Demonstration data";
+}
+
+export interface PostingConfigurationDto {
+  categories: (PublicCategorySummary & {
+    supportedModes: ("BUY" | "RENT" | "SERVICE" | "JOB")[];
+    versionId: string;
+    attributeSchema: { version: 1; fields: CategoryAttributeFieldDto[] };
+  })[];
+  locations: PublicLocationSummary[];
+  testDataLabel: "Demonstration data";
+}

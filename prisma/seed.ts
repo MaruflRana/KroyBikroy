@@ -9,149 +9,374 @@ const prisma = new PrismaClient();
 function assertSafeSeedEnvironment(): void {
   const databaseUrl = process.env.DATABASE_URL ?? "";
   if (process.env.NODE_ENV === "production" || /production|prod-db/iu.test(databaseUrl)) {
-    throw new Error("Synthetic reset seed is disabled for production environments.");
+    throw new Error("Synthetic fixture seeding is disabled for production environments.");
   }
 }
 
-async function resetSeedOwnedData(): Promise<void> {
-  await prisma.$transaction([
-    prisma.listingSearchDocument.deleteMany(),
-    prisma.listing.deleteMany(),
-    prisma.categoryFilterDefinition.deleteMany(),
-    prisma.categoryAlias.deleteMany(),
-    prisma.categoryVersion.deleteMany(),
-    prisma.category.deleteMany(),
-    prisma.locationAlias.deleteMany(),
-    prisma.locationNode.deleteMany(),
-  ]);
+const fieldLabelsBn: Record<string, string> = {
+  propertyType: "সম্পত্তির ধরন",
+  bedrooms: "শোবার ঘর",
+  bathrooms: "বাথরুম",
+  sizeSqft: "আয়তন (বর্গফুট)",
+  furnished: "সাজানো",
+  accidentDeclaration: "দুর্ঘটনার ঘোষণা",
+  authority: "কর্তৃপক্ষ",
+  availabilityNote: "প্রাপ্যতার তথ্য",
+  boxAvailable: "বক্স আছে",
+  brand: "ব্র্যান্ড",
+  compensationBasis: "পারিশ্রমিকের ভিত্তি",
+  condition: "অবস্থা",
+  depositAmountMinor: "জামানতের পরিমাণ",
+  employmentType: "চাকরির ধরন",
+  facing: "মুখী",
+  fuel: "জ্বালানি",
+  itemType: "পণ্যের ধরন",
+  make: "প্রস্তুতকারক",
+  measurementUnit: "পরিমাপের একক",
+  measurementValue: "পরিমাপ",
+  mileageKm: "মাইলেজ (কিমি)",
+  minimumRentalDays: "ন্যূনতম ভাড়ার দিন",
+  model: "মডেল",
+  noAdvanceFee: "অগ্রিম ফি নেই",
+  pricingBasis: "মূল্যের ভিত্তি",
+  repairHistory: "মেরামতের ইতিহাস",
+  roadWidthFt: "রাস্তার প্রস্থ (ফুট)",
+  serviceArea: "সেবার এলাকা",
+  serviceType: "সেবার ধরন",
+  transmission: "ট্রান্সমিশন",
+  warranty: "ওয়ারেন্টি",
+  workMode: "কাজের ধরন",
+  year: "বছর",
+};
+
+const allowedValueLabelsBn: Record<string, string> = {
+  Apartment: "অ্যাপার্টমেন্ট",
+  House: "বাড়ি",
+  katha: "কাঠা",
+  decimal: "শতক",
+  Samsung: "স্যামসাং",
+  Apple: "অ্যাপল",
+  Used: "ব্যবহৃত",
+  New: "নতুন",
+  Toyota: "টয়োটা",
+  Honda: "হোন্ডা",
+  "AC repair": "এসি মেরামত",
+  Electrical: "বৈদ্যুতিক সেবা",
+  "Full-time": "পূর্ণকালীন",
+  "Part-time": "খণ্ডকালীন",
+  Camera: "ক্যামেরা",
+  Tool: "সরঞ্জাম",
+};
+
+function humanizeFieldId(fieldId: string): string {
+  return fieldId
+    .replace(/([a-z])([A-Z])/gu, "$1 $2")
+    .replace(/^./u, (letter) => letter.toUpperCase());
+}
+
+function formalizeAttributeSchema(category: (typeof categorySeeds)[number]): Prisma.InputJsonValue {
+  return {
+    version: 1,
+    fields: category.publicAttributeSchema.fields.map((field) => {
+      const allowedValues =
+        field.id === "propertyType"
+          ? ["Apartment", "House"]
+          : category.filters.find(
+              (filter) => filter.fieldId === field.id && filter.type === "SELECT",
+            )?.allowedValues;
+      const labelEn = humanizeFieldId(field.id);
+      const required =
+        category.id === "cat-property-rent" &&
+        ["propertyType", "bedrooms", "bathrooms", "sizeSqft"].includes(field.id);
+      return {
+        ...field,
+        type: allowedValues ? "enum" : field.type,
+        required,
+        label: { en: labelEn, bn: fieldLabelsBn[field.id] ?? labelEn },
+        ...(allowedValues ? { allowedValues } : {}),
+        ...(allowedValues
+          ? {
+              allowedValueLabels: Object.fromEntries(
+                allowedValues.map((value) => [
+                  value,
+                  { en: value, bn: allowedValueLabelsBn[value] ?? value },
+                ]),
+              ),
+            }
+          : {}),
+        ...(field.type === "number" ? { minimum: 0, maximum: 1_000_000_000 } : {}),
+        ...(field.type === "string" && !allowedValues ? { maxLength: 200 } : {}),
+      };
+    }),
+  };
+}
+
+function governedVersionId(category: (typeof categorySeeds)[number]): string {
+  return `${category.versionId}-governed-v2`;
+}
+
+function governedFilterId(filterId: string): string {
+  return `${filterId}-governed-v2`;
 }
 
 async function seedCategories(): Promise<void> {
   for (const category of categorySeeds) {
-    await prisma.category.create({
-      data: {
+    await prisma.category.upsert({
+      where: { id: category.id },
+      create: {
         id: category.id,
         slug: category.slug,
         active: true,
         effectiveAt: EFFECTIVE_AT,
         activationVersion: 1,
-        aliases: {
-          create: category.aliases,
-        },
-        versions: {
-          create: {
-            id: category.versionId,
-            version: 1,
-            labelEn: category.labelEn,
-            labelBn: category.labelBn,
-            descriptionEn: category.descriptionEn,
-            descriptionBn: category.descriptionBn,
-            supportedModes: category.supportedModes,
-            riskTier: category.riskTier,
-            publicAttributeSchema: category.publicAttributeSchema,
-            active: true,
-            effectiveAt: EFFECTIVE_AT,
-            filters: {
-              create: category.filters.map((filter) => ({
-                id: filter.id,
-                fieldId: filter.fieldId,
-                labelEn: filter.labelEn,
-                labelBn: filter.labelBn,
-                type: filter.type,
-                allowedValues:
-                  filter.allowedValues === undefined
-                    ? Prisma.JsonNull
-                    : (filter.allowedValues satisfies Prisma.InputJsonValue),
-                active: true,
-                sortOrder: filter.sortOrder,
-              })),
-            },
-          },
-        },
+      },
+      update: {
+        slug: category.slug,
+        active: true,
+        effectiveAt: EFFECTIVE_AT,
+        retiredAt: null,
+        activationVersion: 1,
       },
     });
+    for (const alias of category.aliases) {
+      await prisma.categoryAlias.upsert({
+        where: { id: alias.id },
+        create: { ...alias, categoryId: category.id, active: true },
+        update: { ...alias, categoryId: category.id, active: true },
+      });
+    }
+    const commonVersionData = {
+      categoryId: category.id,
+      labelEn: category.labelEn,
+      labelBn: category.labelBn,
+      descriptionEn: category.descriptionEn,
+      descriptionBn: category.descriptionBn,
+      supportedModes: category.supportedModes,
+      riskTier: category.riskTier,
+      active: true,
+      effectiveAt: EFFECTIVE_AT,
+    };
+    await prisma.categoryVersion.upsert({
+      where: { id: category.versionId },
+      create: {
+        id: category.versionId,
+        ...commonVersionData,
+        version: 1,
+        publicAttributeSchema: category.publicAttributeSchema as Prisma.InputJsonValue,
+      },
+      update: {},
+    });
+    const versionId = governedVersionId(category);
+    await prisma.categoryVersion.upsert({
+      where: { id: versionId },
+      create: {
+        id: versionId,
+        ...commonVersionData,
+        version: 2,
+        publicAttributeSchema: formalizeAttributeSchema(category),
+      },
+      update: {},
+    });
+    for (const filter of category.filters) {
+      const allowedValues =
+        filter.allowedValues === undefined
+          ? Prisma.JsonNull
+          : (filter.allowedValues satisfies Prisma.InputJsonValue);
+      const filterData = {
+        fieldId: filter.fieldId,
+        labelEn: filter.labelEn,
+        labelBn: filter.labelBn,
+        type: filter.type,
+        allowedValues,
+        active: true,
+        sortOrder: filter.sortOrder,
+      };
+      await prisma.categoryFilterDefinition.upsert({
+        where: { id: filter.id },
+        create: { id: filter.id, ...filterData, categoryVersionId: category.versionId },
+        update: {},
+      });
+      const versionedFilterId = governedFilterId(filter.id);
+      await prisma.categoryFilterDefinition.upsert({
+        where: { id: versionedFilterId },
+        create: { id: versionedFilterId, ...filterData, categoryVersionId: versionId },
+        update: {},
+      });
+    }
   }
 }
 
 async function seedLocations(): Promise<void> {
   for (const location of locationSeeds) {
-    await prisma.locationNode.create({
-      data: {
+    const locationData = {
+      parentId: location.parentId,
+      type: location.type,
+      canonicalNameEn: location.canonicalNameEn,
+      canonicalNameBn: location.canonicalNameBn,
+      slug: location.slug,
+      active: true,
+      effectiveAt: EFFECTIVE_AT,
+      retiredAt: null,
+      activationVersion: 1,
+    };
+    await prisma.locationNode.upsert({
+      where: { id: location.id },
+      create: {
         id: location.id,
-        parentId: location.parentId,
-        type: location.type,
-        canonicalNameEn: location.canonicalNameEn,
-        canonicalNameBn: location.canonicalNameBn,
-        slug: location.slug,
-        active: true,
-        effectiveAt: EFFECTIVE_AT,
-        activationVersion: 1,
-        aliases: { create: location.aliases },
+        ...locationData,
       },
+      update: locationData,
     });
+    for (const alias of location.aliases) {
+      await prisma.locationAlias.upsert({
+        where: { id: alias.id },
+        create: { ...alias, targetLocationId: location.id, active: true },
+        update: { ...alias, targetLocationId: location.id, active: true },
+      });
+    }
   }
 }
 
 async function seedListings(): Promise<void> {
   for (const listing of listingSeeds) {
-    await prisma.listing.create({
-      data: {
+    const category = categorySeeds.find(({ id }) => id === listing.categoryId);
+    const mode = category?.supportedModes[0];
+    if (!mode) throw new Error(`Seed listing ${listing.id} has no supported listing mode.`);
+    const listingData = {
+      slug: listing.slug,
+      version: 1,
+      titleEn: listing.titleEn,
+      titleBn: listing.titleBn,
+      descriptionEn: listing.descriptionEn,
+      descriptionBn: listing.descriptionBn,
+      categoryId: listing.categoryId,
+      categoryVersionId: listing.categoryVersionId,
+      status: listing.status,
+      mode,
+      priceAmountMinor: listing.priceAmountMinor,
+      currency: "BDT",
+      pricePeriod: listing.pricePeriod,
+      publicLocationId: listing.publicLocationId,
+      publicLocationEn: listing.publicLocationEn,
+      publicLocationBn: listing.publicLocationBn,
+      publicAttributes: listing.publicAttributes,
+      sellerType: listing.sellerType,
+      freshnessAt: listing.freshnessAt,
+      publishedAt: listing.publishedAt,
+      imagePath: listing.imagePath,
+      testDataClass: "DEMONSTRATION" as const,
+      origin: "SEEDED" as const,
+    };
+    await prisma.listing.upsert({
+      where: { id: listing.id },
+      create: {
         id: listing.id,
-        slug: listing.slug,
-        version: 1,
-        titleEn: listing.titleEn,
-        titleBn: listing.titleBn,
-        descriptionEn: listing.descriptionEn,
-        descriptionBn: listing.descriptionBn,
-        categoryId: listing.categoryId,
-        categoryVersionId: listing.categoryVersionId,
-        status: listing.status,
-        priceAmountMinor: listing.priceAmountMinor,
-        currency: "BDT",
-        pricePeriod: listing.pricePeriod,
-        publicLocationId: listing.publicLocationId,
-        publicLocationEn: listing.publicLocationEn,
-        publicLocationBn: listing.publicLocationBn,
-        publicAttributes: listing.publicAttributes,
-        sellerType: listing.sellerType,
-        freshnessAt: listing.freshnessAt,
-        publishedAt: listing.publishedAt,
-        imagePath: listing.imagePath,
-        testDataClass: "DEMONSTRATION",
-        searchDocument: {
-          create: {
-            listingVersion: 1,
-            categoryId: listing.categoryId,
-            categoryVersionId: listing.categoryVersionId,
-            canonicalLocationIds: listing.canonicalLocationIds,
-            titleEn: listing.titleEn,
-            titleBn: listing.titleBn,
-            normalizedTerms: listing.normalizedTerms,
-            publicAttributes: listing.publicAttributes,
-            priceAmountMinor: listing.priceAmountMinor,
-            currency: "BDT",
-            pricePeriod: listing.pricePeriod,
-            sellerType: listing.sellerType,
-            freshnessAt: listing.freshnessAt,
-            publicationState: listing.status,
-            activationVersion: 1,
-            testDataClass: "DEMONSTRATION",
-          },
-        },
+        ...listingData,
       },
+      update: listingData,
+    });
+    const searchData = {
+      listingVersion: 1,
+      categoryId: listing.categoryId,
+      categoryVersionId: listing.categoryVersionId,
+      canonicalLocationIds: listing.canonicalLocationIds,
+      titleEn: listing.titleEn,
+      titleBn: listing.titleBn,
+      normalizedTerms: listing.normalizedTerms,
+      publicAttributes: listing.publicAttributes,
+      priceAmountMinor: listing.priceAmountMinor,
+      currency: "BDT",
+      pricePeriod: listing.pricePeriod,
+      sellerType: listing.sellerType,
+      freshnessAt: listing.freshnessAt,
+      publicationState: listing.status,
+      activationVersion: 1,
+      testDataClass: "DEMONSTRATION" as const,
+    };
+    await prisma.listingSearchDocument.upsert({
+      where: { listingId: listing.id },
+      create: { listingId: listing.id, ...searchData },
+      update: searchData,
     });
   }
 }
 
+async function seedAcceptanceAccounts(): Promise<void> {
+  const accounts = [
+    {
+      id: "demo-account-individual",
+      displayName: "Demonstration individual",
+      preferredLocale: "EN",
+      accountPath: "INDIVIDUAL",
+      onboardingCompletedAt: EFFECTIVE_AT,
+    },
+    {
+      id: "demo-account-seller",
+      displayName: "Demonstration seller",
+      preferredLocale: "EN",
+      accountPath: "INDIVIDUAL_SELLER",
+      onboardingCompletedAt: EFFECTIVE_AT,
+    },
+    {
+      id: "demo-account-professional",
+      displayName: "Demonstration professional member",
+      preferredLocale: "BN",
+      accountPath: "PROFESSIONAL",
+      onboardingCompletedAt: EFFECTIVE_AT,
+    },
+  ] as const;
+  for (const account of accounts) {
+    await prisma.userAccount.upsert({
+      where: { id: account.id },
+      create: account,
+      update: {
+        displayName: account.displayName,
+        preferredLocale: account.preferredLocale,
+        accountPath: account.accountPath,
+        onboardingCompletedAt: account.onboardingCompletedAt,
+      },
+    });
+  }
+  await prisma.organization.upsert({
+    where: { id: "demo-organization-market" },
+    create: {
+      id: "demo-organization-market",
+      name: "Demonstration Market Organisation",
+      slug: "demonstration-market-organisation",
+      synthetic: true,
+    },
+    update: {
+      name: "Demonstration Market Organisation",
+      slug: "demonstration-market-organisation",
+      synthetic: true,
+    },
+  });
+  await prisma.organizationMembership.upsert({
+    where: { id: "demo-membership-professional" },
+    create: {
+      id: "demo-membership-professional",
+      organizationId: "demo-organization-market",
+      userId: "demo-account-professional",
+      role: "POSTER",
+      status: "ACTIVE",
+    },
+    update: { role: "POSTER", status: "ACTIVE" },
+  });
+  await prisma.userAccount.update({
+    where: { id: "demo-account-professional" },
+    data: { selectedOrganizationId: "demo-organization-market" },
+  });
+}
+
 async function main(): Promise<void> {
   assertSafeSeedEnvironment();
-  await resetSeedOwnedData();
   await seedCategories();
   await seedLocations();
   await seedListings();
+  await seedAcceptanceAccounts();
 
   console.log(
-    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, and ${listingSeeds.length} listings — Demonstration data.`,
+    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, and 3 synthetic accounts — Demonstration data.`,
   );
 }
 
