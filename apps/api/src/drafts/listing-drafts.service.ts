@@ -211,6 +211,61 @@ export class ListingDraftsService {
     return key;
   }
 
+  private async bindSubmissionResult(
+    userId: string,
+    listingId: string,
+    key: string,
+    hash: string,
+    response: ListingDraftDto,
+  ): Promise<ListingDraftDto> {
+    try {
+      await this.prisma.idempotencyRecord.create({
+        data: {
+          id: randomUUID(),
+          userId,
+          command: "SUBMIT_LISTING",
+          idempotencyKey: key,
+          requestHash: hash,
+          responseStatus: 200,
+          responseBody: json(response),
+          listingId,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
+        },
+      });
+      return response;
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+        throw error;
+      }
+      const existing = await this.prisma.idempotencyRecord.findUnique({
+        where: {
+          userId_command_idempotencyKey: {
+            userId,
+            command: "SUBMIT_LISTING",
+            idempotencyKey: key,
+          },
+        },
+      });
+      if (!existing) throw error;
+      if (existing.requestHash !== hash) {
+        return fail(
+          HttpStatus.CONFLICT,
+          "idempotency.payload_conflict",
+          "errors.idempotency.payloadConflict",
+        );
+      }
+      if (!existing.listingId) {
+        return fail(
+          HttpStatus.NOT_FOUND,
+          "listing.draft_not_found",
+          "errors.listing.draftNotFound",
+        );
+      }
+      await this.findAccessible(userId, existing.listingId);
+      return existing.responseBody as unknown as ListingDraftDto;
+    }
+  }
+
   private async ownerContext(transaction: Prisma.TransactionClient, userId: string) {
     await transaction.$queryRaw(
       Prisma.sql`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR SHARE`,
@@ -227,21 +282,15 @@ export class ListingDraftsService {
       return { ownerUserId: userId, ownerOrganizationId: null, sellerType: "INDIVIDUAL" as const };
     }
     if (account.accountPath === "PROFESSIONAL" && account.selectedOrganizationId) {
-      const membership = await transaction.organizationMembership.findUnique({
-        where: {
-          organizationId_userId: {
-            organizationId: account.selectedOrganizationId,
-            userId,
-          },
-        },
-      });
-      if (
-        membership?.status === "ACTIVE" &&
-        (membership.role === "OWNER" || membership.role === "POSTER")
-      ) {
-        await transaction.$queryRaw(
-          Prisma.sql`SELECT "id" FROM "OrganizationMembership" WHERE "id" = ${membership.id} FOR SHARE`,
-        );
+      const memberships = await transaction.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT "id" FROM "OrganizationMembership"
+          WHERE "organizationId" = ${account.selectedOrganizationId}
+            AND "userId" = ${userId}
+            AND "status" = 'ACTIVE'
+            AND "role" IN ('OWNER', 'POSTER')
+          FOR SHARE`,
+      );
+      if (memberships.length === 1) {
         return {
           ownerUserId: null,
           ownerOrganizationId: account.selectedOrganizationId,
@@ -800,7 +849,9 @@ export class ListingDraftsService {
       return existingCommand.responseBody as unknown as ListingDraftDto;
     }
     const current = await this.findAccessible(userId, listingId);
-    if (current.status === "SUBMITTED") return mapDraft(current);
+    if (current.status === "SUBMITTED") {
+      return this.bindSubmissionResult(userId, listingId, key, hash, mapDraft(current));
+    }
     if (current.version !== expectedVersion) {
       return fail(
         HttpStatus.CONFLICT,
@@ -940,7 +991,9 @@ export class ListingDraftsService {
         where: { id: listingId },
         include: draftInclude,
       });
-      if (latest.status === "SUBMITTED") return mapDraft(latest);
+      if (latest.status === "SUBMITTED") {
+        return this.bindSubmissionResult(userId, listingId, key, hash, mapDraft(latest));
+      }
       return fail(
         HttpStatus.CONFLICT,
         "listing.version_conflict",

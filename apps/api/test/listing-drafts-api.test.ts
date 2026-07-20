@@ -81,6 +81,32 @@ describe("guided listing draft API", () => {
       .send({ intent: "RENT", categoryId: "cat-property-rent" });
   }
 
+  async function completeDraft(
+    headers: Record<string, string>,
+    listingId: string,
+    titleEn: string,
+  ): Promise<number> {
+    const saved = await request(app.getHttpServer())
+      .patch(`/api/v1/listing-drafts/${listingId}`)
+      .set(headers)
+      .send({
+        expectedVersion: 1,
+        titleEn,
+        descriptionEn: "A complete synthetic draft for idempotency binding verification.",
+        priceAmountMinor: 2_000_000,
+        pricePeriod: "MONTH",
+        publicLocationId: "loc-uttara",
+        publicAttributes: {
+          propertyType: "Apartment",
+          bedrooms: 2,
+          bathrooms: 1,
+          sizeSqft: 850,
+        },
+      })
+      .expect(200);
+    return saved.body.version as number;
+  }
+
   it("publishes only active, version-pinned posting configuration", async () => {
     const actor = await seller(201);
     const response = await request(app.getHttpServer())
@@ -323,6 +349,65 @@ describe("guided listing draft API", () => {
       .expect(200);
   });
 
+  it("denies draft creation when organisation authority is revoked during its lock", async () => {
+    const actor = await seller(215, "PROFESSIONAL");
+    const organization = await request(app.getHttpServer())
+      .post("/api/v1/organizations")
+      .set(actor.headers)
+      .send({ name: "Synthetic Concurrent Revocation Organisation" })
+      .expect(201);
+    const membership = await prisma.organizationMembership.findUniqueOrThrow({
+      where: {
+        organizationId_userId: {
+          organizationId: organization.body.organization.id as string,
+          userId: actor.userId,
+        },
+      },
+    });
+
+    let releaseRevocation: () => void = () => undefined;
+    let markRevocationWritten: () => void = () => undefined;
+    const revocationWritten = new Promise<void>((resolve) => {
+      markRevocationWritten = resolve;
+    });
+    const mayCommit = new Promise<void>((resolve) => {
+      releaseRevocation = resolve;
+    });
+    const revocation = prisma.$transaction(
+      async (transaction) => {
+        await transaction.organizationMembership.update({
+          where: { id: membership.id },
+          data: { status: "REVOKED" },
+        });
+        markRevocationWritten();
+        await mayCommit;
+      },
+      { timeout: 10_000 },
+    );
+    await revocationWritten;
+
+    const creation = createDraft(actor.headers).then((response) => response);
+    let waiting = false;
+    try {
+      for (let attempt = 0; attempt < 100 && !waiting; attempt += 1) {
+        const rows = await prisma.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1
+            FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND query LIKE '%OrganizationMembership%'
+          ) AS waiting`;
+        waiting = rows[0]?.waiting ?? false;
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+    } finally {
+      releaseRevocation();
+      await revocation;
+    }
+    expect((await creation).status).toBe(403);
+  });
+
   it("denies idempotency replays after organisation authority is revoked", async () => {
     const actor = await seller(212, "PROFESSIONAL");
     const organization = await request(app.getHttpServer())
@@ -426,6 +511,69 @@ describe("guided listing draft API", () => {
     expect(stored.filter(({ status }) => status === "DRAFT")).toHaveLength(1);
   });
 
+  it("binds a new accepted submit key when a listing is already submitted", async () => {
+    const actor = await seller(216);
+    const first = await createDraft(actor.headers).expect(201);
+    const second = await createDraft(actor.headers).expect(201);
+    const firstVersion = await completeDraft(
+      actor.headers,
+      first.body.id as string,
+      "Synthetic already submitted listing",
+    );
+    const secondVersion = await completeDraft(
+      actor.headers,
+      second.body.id as string,
+      "Synthetic alternate listing",
+    );
+    await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${first.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", randomUUID())
+      .send({ expectedVersion: firstVersion })
+      .expect(200);
+
+    const acceptedKey = randomUUID();
+    await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${first.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", acceptedKey)
+      .send({ expectedVersion: firstVersion })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${second.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", acceptedKey)
+      .send({ expectedVersion: secondVersion })
+      .expect(409);
+  });
+
+  it("binds both keys accepted by concurrent submissions of one listing", async () => {
+    const actor = await seller(217);
+    const draft = await createDraft(actor.headers).expect(201);
+    const version = await completeDraft(
+      actor.headers,
+      draft.body.id as string,
+      "Synthetic concurrent submit-key listing",
+    );
+    const keys = [randomUUID(), randomUUID()];
+
+    const submissions = await Promise.all(
+      keys.map((key) =>
+        request(app.getHttpServer())
+          .post(`/api/v1/listing-drafts/${draft.body.id}/submit`)
+          .set(actor.headers)
+          .set("idempotency-key", key)
+          .send({ expectedVersion: version }),
+      ),
+    );
+    expect(submissions.map(({ status }) => status)).toEqual([200, 200]);
+    expect(
+      await prisma.idempotencyRecord.count({
+        where: { userId: actor.userId, command: "SUBMIT_LISTING", idempotencyKey: { in: keys } },
+      }),
+    ).toBe(2);
+  });
+
   it("submits atomically and keeps DRAFT and SUBMITTED listings non-public", async () => {
     const actor = await seller(208);
     const draft = await createDraft(actor.headers).expect(201);
@@ -492,10 +640,14 @@ describe("guided listing draft API", () => {
     expect(versions.some((version) => version.kind === "SUBMISSION" && version.version === 3)).toBe(
       true,
     );
+    const pinnedCategoryVersion = await prisma.categoryVersion.findUniqueOrThrow({
+      where: { id: draft.body.category.versionId as string },
+      select: { version: true },
+    });
     for (const version of versions) {
       expect(version.snapshot).toMatchObject({
-        categoryVersionId: "catver-property-rent-v1",
-        categorySchemaVersion: 1,
+        categoryVersionId: draft.body.category.versionId,
+        categorySchemaVersion: pinnedCategoryVersion.version,
         owner: { type: "INDIVIDUAL", id: actor.userId },
       });
     }
