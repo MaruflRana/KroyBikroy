@@ -7,11 +7,31 @@ export const draftInclude = {
   category: true,
   categoryVersion: true,
   publicLocation: true,
-  searchDocument: { select: { listingVersion: true } },
+  searchDocument: {
+    select: {
+      listingVersion: true,
+      publicationState: true,
+      approvedSubmissionVersionId: true,
+      publicationDecisionId: true,
+      publicationVersionId: true,
+    },
+  },
   reviewCases: {
     orderBy: { cycleNumber: "desc" as const },
     take: 1,
-    include: { decision: { include: { reasonDefinition: true } } },
+    include: {
+      decision: {
+        select: {
+          decisionType: true,
+          userNoticeTitleEn: true,
+          userNoticeTitleBn: true,
+          userNoticeExplanationEn: true,
+          userNoticeExplanationBn: true,
+          decidedAt: true,
+          reasonDefinition: { select: { code: true } },
+        },
+      },
+    },
   },
 } satisfies Prisma.ListingInclude;
 
@@ -56,7 +76,15 @@ export function mapDraft(listing: DraftRecord): SellerListingDto {
   const latestCase = listing.reviewCases[0] ?? null;
   const latestDecision = latestCase?.decision ?? null;
   const projectionReady =
-    status === "PUBLISHED" && listing.searchDocument?.listingVersion === listing.version;
+    status === "PUBLISHED" &&
+    listing.searchDocument?.publicationState === "PUBLISHED" &&
+    listing.searchDocument.approvedSubmissionVersionId !== null &&
+    listing.searchDocument.publicationDecisionId !== null &&
+    listing.searchDocument.publicationVersionId !== null &&
+    listing.searchDocument.listingVersion === listing.publicProjectionVersion &&
+    listing.searchDocument.approvedSubmissionVersionId === listing.approvedSubmissionVersionId &&
+    listing.searchDocument.publicationDecisionId === listing.publicationDecisionId &&
+    listing.searchDocument.publicationVersionId === listing.publicationVersionId;
   const permittedActions =
     status === "DRAFT"
       ? (["EDIT", "PREVIEW", "SUBMIT"] as const)

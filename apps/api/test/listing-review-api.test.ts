@@ -1235,11 +1235,25 @@ describe("operations listing review API", () => {
     await prisma.listingSearchDocument.update({
       where: { listingId: review.listingId },
       data: {
-        listingVersion: listing.version + 50,
         approvedSubmissionVersionId: null,
         publicationDecisionId: null,
         publicationVersionId: null,
       },
+    });
+    const sellerListingWithUnboundProjection = await request(app.getHttpServer())
+      .get(`/api/v1/seller/listings/${review.listingId}`)
+      .set("Cookie", review.seller.headers.Cookie)
+      .expect(200);
+    expect(sellerListingWithUnboundProjection.body).toMatchObject({
+      status: "PUBLISHED",
+      publicationProcessingState: "PREPARING_PUBLICATION",
+      publicSlug: null,
+      permittedActions: [],
+    });
+
+    await prisma.listingSearchDocument.update({
+      where: { listingId: review.listingId },
+      data: { listingVersion: listing.version + 50 },
     });
     await request(app.getHttpServer()).get(`/api/v1/listings/${listing.slug}`).expect(404);
     const mismatchedSearch = await request(app.getHttpServer())

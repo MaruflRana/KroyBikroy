@@ -40,10 +40,29 @@ export class SellerReviewHistoryService {
           },
         ],
       },
-      include: {
+      select: {
+        id: true,
+        status: true,
         reviewCases: {
           orderBy: { cycleNumber: "asc" },
-          include: { decision: { include: { reasonDefinition: true } } },
+          select: {
+            cycleNumber: true,
+            createdAt: true,
+            status: true,
+            startedAt: true,
+            completedAt: true,
+            decision: {
+              select: {
+                decisionType: true,
+                userNoticeTitleEn: true,
+                userNoticeTitleBn: true,
+                userNoticeExplanationEn: true,
+                userNoticeExplanationBn: true,
+                decidedAt: true,
+                reasonDefinition: { select: { code: true } },
+              },
+            },
+          },
         },
       },
     });
