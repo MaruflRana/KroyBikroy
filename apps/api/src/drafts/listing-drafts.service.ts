@@ -138,6 +138,7 @@ function snapshot(listing: DraftRecord): Prisma.InputJsonValue {
     description: { en: listing.descriptionEn, bn: listing.descriptionBn },
     categoryId: listing.categoryId,
     categoryVersionId: listing.categoryVersionId,
+    categorySchemaVersion: listing.categoryVersion.version,
     price: {
       amountMinor: listing.priceAmountMinor?.toString() ?? null,
       currency: listing.currency,
@@ -151,6 +152,9 @@ function snapshot(listing: DraftRecord): Prisma.InputJsonValue {
       : null,
     publicAttributes: listing.publicAttributes,
     sellerType: listing.sellerType,
+    owner: listing.ownerUserId
+      ? { type: "INDIVIDUAL", id: listing.ownerUserId }
+      : { type: "ORGANIZATION", id: listing.ownerOrganizationId },
     imagePath: listing.imagePath,
   });
 }
@@ -207,8 +211,11 @@ export class ListingDraftsService {
     return key;
   }
 
-  private async ownerContext(userId: string) {
-    const account = await this.prisma.userAccount.findUniqueOrThrow({ where: { id: userId } });
+  private async ownerContext(transaction: Prisma.TransactionClient, userId: string) {
+    await transaction.$queryRaw(
+      Prisma.sql`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR SHARE`,
+    );
+    const account = await transaction.userAccount.findUniqueOrThrow({ where: { id: userId } });
     if (!account.onboardingCompletedAt) {
       return fail(
         HttpStatus.FORBIDDEN,
@@ -220,7 +227,7 @@ export class ListingDraftsService {
       return { ownerUserId: userId, ownerOrganizationId: null, sellerType: "INDIVIDUAL" as const };
     }
     if (account.accountPath === "PROFESSIONAL" && account.selectedOrganizationId) {
-      const membership = await this.prisma.organizationMembership.findUnique({
+      const membership = await transaction.organizationMembership.findUnique({
         where: {
           organizationId_userId: {
             organizationId: account.selectedOrganizationId,
@@ -232,6 +239,9 @@ export class ListingDraftsService {
         membership?.status === "ACTIVE" &&
         (membership.role === "OWNER" || membership.role === "POSTER")
       ) {
+        await transaction.$queryRaw(
+          Prisma.sql`SELECT "id" FROM "OrganizationMembership" WHERE "id" = ${membership.id} FOR SHARE`,
+        );
         return {
           ownerUserId: null,
           ownerOrganizationId: account.selectedOrganizationId,
@@ -268,7 +278,9 @@ export class ListingDraftsService {
     ) {
       return fail(HttpStatus.BAD_REQUEST, "listing.create_invalid", "errors.listing.createInvalid");
     }
-    const hash = requestHash({ intent: body.intent, categoryId: body.categoryId });
+    const intent = body.intent;
+    const categoryId = body.categoryId;
+    const hash = requestHash({ intent, categoryId });
     const existing = await this.prisma.idempotencyRecord.findUnique({
       where: {
         userId_command_idempotencyKey: {
@@ -286,41 +298,51 @@ export class ListingDraftsService {
           "errors.idempotency.payloadConflict",
         );
       }
+      if (!existing.listingId) {
+        return fail(
+          HttpStatus.NOT_FOUND,
+          "listing.draft_not_found",
+          "errors.listing.draftNotFound",
+        );
+      }
+      await this.findAccessible(userId, existing.listingId);
       return existing.responseBody as unknown as ListingDraftDto;
     }
-
-    const category = await this.prisma.category.findFirst({
-      where: { id: body.categoryId, active: true },
-      include: { versions: { where: { active: true }, orderBy: { version: "desc" }, take: 1 } },
-    });
-    const categoryVersion = category?.versions[0];
-    if (!category || !categoryVersion) {
-      return fail(
-        HttpStatus.BAD_REQUEST,
-        "listing.category_inactive",
-        "errors.listing.categoryInactive",
-      );
-    }
-    if (!categoryVersion.supportedModes.includes(body.intent as ListingMode)) {
-      return fail(
-        HttpStatus.BAD_REQUEST,
-        "listing.mode_unsupported",
-        "errors.listing.modeUnsupported",
-      );
-    }
-    parsePublicAttributeSchema(categoryVersion.publicAttributeSchema);
-    const owner = await this.ownerContext(userId);
     const listingId = randomUUID();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1_000);
 
     try {
       return await this.prisma.$transaction(async (transaction) => {
+        await transaction.$queryRaw(
+          Prisma.sql`SELECT "id" FROM "Category" WHERE "id" = ${categoryId} AND "active" = true FOR SHARE`,
+        );
+        const category = await transaction.category.findFirst({
+          where: { id: categoryId, active: true },
+          include: { versions: { where: { active: true }, orderBy: { version: "desc" }, take: 1 } },
+        });
+        const categoryVersion = category?.versions[0];
+        if (!category || !categoryVersion) {
+          return fail(
+            HttpStatus.BAD_REQUEST,
+            "listing.category_inactive",
+            "errors.listing.categoryInactive",
+          );
+        }
+        if (!categoryVersion.supportedModes.includes(intent as ListingMode)) {
+          return fail(
+            HttpStatus.BAD_REQUEST,
+            "listing.mode_unsupported",
+            "errors.listing.modeUnsupported",
+          );
+        }
+        parsePublicAttributeSchema(categoryVersion.publicAttributeSchema);
+        const owner = await this.ownerContext(transaction, userId);
         const listing = await transaction.listing.create({
           data: {
             id: listingId,
             slug: `draft-${listingId}`,
             version: 1,
-            mode: body.intent as ListingMode,
+            mode: intent as ListingMode,
             categoryId: category.id,
             categoryVersionId: categoryVersion.id,
             status: "DRAFT",
@@ -387,18 +409,29 @@ export class ListingDraftsService {
           },
         });
         if (raced?.requestHash === hash) {
+          if (!raced.listingId) {
+            return fail(
+              HttpStatus.NOT_FOUND,
+              "listing.draft_not_found",
+              "errors.listing.draftNotFound",
+            );
+          }
+          await this.findAccessible(userId, raced.listingId);
           return raced.responseBody as unknown as ListingDraftDto;
+        }
+        if (raced) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "idempotency.payload_conflict",
+            "errors.idempotency.payloadConflict",
+          );
         }
       }
       throw error;
     }
   }
 
-  private async findAccessible(
-    userId: string,
-    listingId: string,
-    mutate: boolean,
-  ): Promise<DraftRecord> {
+  private async findAccessible(userId: string, listingId: string): Promise<DraftRecord> {
     const listing = await this.prisma.listing.findFirst({
       where: { id: listingId, origin: "USER_CREATED", status: { in: ["DRAFT", "SUBMITTED"] } },
       include: draftInclude,
@@ -423,21 +456,51 @@ export class ListingDraftsService {
         organizationId_userId: { organizationId: listing.ownerOrganizationId, userId },
       },
     });
-    if (membership?.status !== "ACTIVE") {
+    if (
+      membership?.status !== "ACTIVE" ||
+      (membership.role !== "OWNER" && membership.role !== "POSTER")
+    ) {
       return fail(HttpStatus.NOT_FOUND, "listing.draft_not_found", "errors.listing.draftNotFound");
-    }
-    if (mutate && membership.role !== "OWNER" && membership.role !== "POSTER") {
-      return fail(
-        HttpStatus.FORBIDDEN,
-        "listing.organization_posting_denied",
-        "errors.listing.organizationPostingDenied",
-      );
     }
     return listing;
   }
 
+  private async lockPostingAuthority(
+    transaction: Prisma.TransactionClient,
+    userId: string,
+    listing: DraftRecord,
+  ): Promise<boolean> {
+    if (listing.ownerUserId !== null) return listing.ownerUserId === userId;
+    if (!listing.ownerOrganizationId) return false;
+    const memberships = await transaction.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT "id" FROM "OrganizationMembership"
+        WHERE "organizationId" = ${listing.ownerOrganizationId}
+          AND "userId" = ${userId}
+          AND "status" = 'ACTIVE'
+          AND "role" IN ('OWNER', 'POSTER')
+        FOR SHARE`,
+    );
+    return memberships.length === 1;
+  }
+
+  private async lockActiveReference(
+    transaction: Prisma.TransactionClient,
+    table: "Category" | "LocationNode",
+    id: string,
+  ): Promise<boolean> {
+    const rows =
+      table === "Category"
+        ? await transaction.$queryRaw<{ id: string }[]>(
+            Prisma.sql`SELECT "id" FROM "Category" WHERE "id" = ${id} AND "active" = true FOR SHARE`,
+          )
+        : await transaction.$queryRaw<{ id: string }[]>(
+            Prisma.sql`SELECT "id" FROM "LocationNode" WHERE "id" = ${id} AND "active" = true FOR SHARE`,
+          );
+    return rows.length === 1;
+  }
+
   async get(userId: string, listingId: string): Promise<ListingDraftDto> {
-    return mapDraft(await this.findAccessible(userId, listingId, false));
+    return mapDraft(await this.findAccessible(userId, listingId));
   }
 
   async list(userId: string): Promise<{ items: ListingDraftDto[] }> {
@@ -449,7 +512,9 @@ export class ListingDraftsService {
           { ownerUserId: userId },
           {
             ownerOrganization: {
-              memberships: { some: { userId, status: "ACTIVE" } },
+              memberships: {
+                some: { userId, status: "ACTIVE", role: { in: ["OWNER", "POSTER"] } },
+              },
             },
           },
         ],
@@ -493,7 +558,7 @@ export class ListingDraftsService {
         "errors.listing.expectedVersionRequired",
       );
     }
-    const current = await this.findAccessible(userId, listingId, true);
+    const current = await this.findAccessible(userId, listingId);
     if (current.status !== "DRAFT") {
       return fail(
         HttpStatus.CONFLICT,
@@ -525,46 +590,54 @@ export class ListingDraftsService {
       data[field] = value.trim();
     }
     if ("priceAmountMinor" in body) {
-      if (
+      if (body.priceAmountMinor === null) {
+        data.priceAmountMinor = null;
+      } else if (
         typeof body.priceAmountMinor !== "number" ||
         !Number.isSafeInteger(body.priceAmountMinor) ||
         body.priceAmountMinor <= 0 ||
         body.priceAmountMinor > 100_000_000_000_000
       ) {
         return fail(HttpStatus.BAD_REQUEST, "listing.price_invalid", "errors.listing.priceInvalid");
-      }
-      data.priceAmountMinor = BigInt(body.priceAmountMinor);
+      } else data.priceAmountMinor = BigInt(body.priceAmountMinor);
     }
     if ("pricePeriod" in body) {
-      if (typeof body.pricePeriod !== "string" || !pricePeriods.has(body.pricePeriod)) {
+      if (body.pricePeriod === null) {
+        data.pricePeriod = null;
+      } else if (typeof body.pricePeriod !== "string" || !pricePeriods.has(body.pricePeriod)) {
         return fail(
           HttpStatus.BAD_REQUEST,
           "listing.price_period_invalid",
           "errors.listing.pricePeriodInvalid",
         );
-      }
-      data.pricePeriod = body.pricePeriod as "FIXED" | "HOUR" | "DAY" | "WEEK" | "MONTH" | "YEAR";
+      } else
+        data.pricePeriod = body.pricePeriod as "FIXED" | "HOUR" | "DAY" | "WEEK" | "MONTH" | "YEAR";
     }
     if ("publicLocationId" in body) {
-      if (typeof body.publicLocationId !== "string") {
+      if (body.publicLocationId === null) {
+        data.publicLocationId = null;
+        data.publicLocationEn = "";
+        data.publicLocationBn = "";
+      } else if (typeof body.publicLocationId !== "string") {
         return fail(
           HttpStatus.BAD_REQUEST,
           "listing.location_invalid",
           "errors.listing.locationInvalid",
         );
+      } else {
+        const location = await this.prisma.locationNode.findFirst({
+          where: { id: body.publicLocationId, active: true },
+        });
+        if (!location)
+          return fail(
+            HttpStatus.BAD_REQUEST,
+            "listing.location_inactive",
+            "errors.listing.locationInactive",
+          );
+        data.publicLocationId = location.id;
+        data.publicLocationEn = location.canonicalNameEn;
+        data.publicLocationBn = location.canonicalNameBn;
       }
-      const location = await this.prisma.locationNode.findFirst({
-        where: { id: body.publicLocationId, active: true },
-      });
-      if (!location)
-        return fail(
-          HttpStatus.BAD_REQUEST,
-          "listing.location_inactive",
-          "errors.listing.locationInactive",
-        );
-      data.publicLocationId = location.id;
-      data.publicLocationEn = location.canonicalNameEn;
-      data.publicLocationBn = location.canonicalNameBn;
     }
     if ("publicAttributes" in body) {
       try {
@@ -581,12 +654,31 @@ export class ListingDraftsService {
       return fail(HttpStatus.BAD_REQUEST, "listing.update_empty", "errors.listing.updateEmpty");
     }
 
-    const updated = await this.prisma.$transaction(async (transaction) => {
+    const outcome = await this.prisma.$transaction(async (transaction) => {
+      if (!(await this.lockPostingAuthority(transaction, userId, current))) {
+        return { kind: "NOT_FOUND" as const };
+      }
+      if (!(await this.lockActiveReference(transaction, "Category", current.categoryId))) {
+        return { kind: "CATEGORY_INACTIVE" as const };
+      }
+      if (
+        typeof data.publicLocationId === "string" &&
+        !(await this.lockActiveReference(transaction, "LocationNode", data.publicLocationId))
+      ) {
+        return { kind: "LOCATION_INACTIVE" as const };
+      }
       const result = await transaction.listing.updateMany({
-        where: { id: listingId, status: "DRAFT", version: body.expectedVersion as number },
+        where: {
+          id: listingId,
+          status: "DRAFT",
+          version: body.expectedVersion as number,
+          ...(current.ownerUserId
+            ? { ownerUserId: userId, ownerOrganizationId: null }
+            : { ownerUserId: null, ownerOrganizationId: current.ownerOrganizationId }),
+        },
         data: { ...data, version: { increment: 1 }, freshnessAt: new Date() },
       });
-      if (result.count !== 1) return null;
+      if (result.count !== 1) return { kind: "CONFLICT" as const };
       const listing = await transaction.listing.findUniqueOrThrow({
         where: { id: listingId },
         include: draftInclude,
@@ -615,9 +707,24 @@ export class ListingDraftsService {
           metadata: { version: listing.version },
         },
       });
-      return listing;
+      return { kind: "UPDATED" as const, listing };
     });
-    if (!updated) {
+    if (outcome.kind === "NOT_FOUND")
+      return fail(HttpStatus.NOT_FOUND, "listing.draft_not_found", "errors.listing.draftNotFound");
+    if (outcome.kind === "CATEGORY_INACTIVE")
+      return fail(
+        HttpStatus.BAD_REQUEST,
+        "listing.category_inactive",
+        "errors.listing.categoryInactive",
+      );
+    if (outcome.kind === "LOCATION_INACTIVE")
+      return fail(
+        HttpStatus.BAD_REQUEST,
+        "listing.location_inactive",
+        "errors.listing.locationInactive",
+      );
+    if (outcome.kind === "CONFLICT") {
+      await this.findAccessible(userId, listingId);
       const latest = await this.prisma.listing.findUniqueOrThrow({
         where: { id: listingId },
         select: { version: true },
@@ -629,7 +736,7 @@ export class ListingDraftsService {
         latest.version,
       );
     }
-    return mapDraft(updated);
+    return mapDraft(outcome.listing);
   }
 
   private ensureComplete(listing: DraftRecord): void {
@@ -689,9 +796,10 @@ export class ListingDraftsService {
           "errors.idempotency.payloadConflict",
         );
       }
+      await this.findAccessible(userId, listingId);
       return existingCommand.responseBody as unknown as ListingDraftDto;
     }
-    const current = await this.findAccessible(userId, listingId, true);
+    const current = await this.findAccessible(userId, listingId);
     if (current.status === "SUBMITTED") return mapDraft(current);
     if (current.version !== expectedVersion) {
       return fail(
@@ -703,67 +811,131 @@ export class ListingDraftsService {
     }
     this.ensureComplete(current);
 
-    const submitted = await this.prisma.$transaction(async (transaction) => {
-      const result = await transaction.listing.updateMany({
-        where: { id: listingId, status: "DRAFT", version: expectedVersion },
-        data: { status: "SUBMITTED", version: { increment: 1 }, freshnessAt: new Date() },
+    const outcome = await this.prisma
+      .$transaction(async (transaction) => {
+        if (!(await this.lockPostingAuthority(transaction, userId, current))) {
+          return { kind: "NOT_FOUND" as const };
+        }
+        if (!(await this.lockActiveReference(transaction, "Category", current.categoryId))) {
+          return { kind: "CATEGORY_INACTIVE" as const };
+        }
+        if (
+          !current.publicLocationId ||
+          !(await this.lockActiveReference(transaction, "LocationNode", current.publicLocationId))
+        ) {
+          return { kind: "LOCATION_INACTIVE" as const };
+        }
+        const result = await transaction.listing.updateMany({
+          where: {
+            id: listingId,
+            status: "DRAFT",
+            version: expectedVersion,
+            ...(current.ownerUserId
+              ? { ownerUserId: userId, ownerOrganizationId: null }
+              : { ownerUserId: null, ownerOrganizationId: current.ownerOrganizationId }),
+          },
+          data: { status: "SUBMITTED", version: { increment: 1 }, freshnessAt: new Date() },
+        });
+        if (result.count !== 1) return { kind: "CONFLICT" as const };
+        const listing = await transaction.listing.findUniqueOrThrow({
+          where: { id: listingId },
+          include: draftInclude,
+        });
+        const dto = mapDraft(listing);
+        await transaction.listingVersion.create({
+          data: {
+            id: randomUUID(),
+            listingId,
+            version: listing.version,
+            kind: "SUBMISSION",
+            categoryVersionId: listing.categoryVersionId,
+            snapshot: snapshot(listing),
+            createdByUserId: userId,
+          },
+        });
+        await transaction.outboxEvent.create({
+          data: {
+            id: randomUUID(),
+            aggregateType: "LISTING",
+            aggregateId: listingId,
+            eventType: "LISTING_SUBMITTED",
+            payload: { listingId, listingVersion: listing.version, status: "SUBMITTED" },
+            listingId,
+          },
+        });
+        await transaction.auditEvent.create({
+          data: {
+            id: randomUUID(),
+            actorType: "USER",
+            actorId: userId,
+            action: "LISTING_SUBMITTED",
+            objectType: "LISTING",
+            objectId: listingId,
+            purpose: "SELLER_POSTING",
+            outcome: "SUCCEEDED",
+            metadata: { version: listing.version },
+          },
+        });
+        await transaction.idempotencyRecord.create({
+          data: {
+            id: randomUUID(),
+            userId,
+            command: "SUBMIT_LISTING",
+            idempotencyKey: key,
+            requestHash: hash,
+            responseStatus: 200,
+            responseBody: json(dto),
+            listingId,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
+          },
+        });
+        return { kind: "SUBMITTED" as const, listing };
+      })
+      .catch(async (error: unknown) => {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+          throw error;
+        }
+        const raced = await this.prisma.idempotencyRecord.findUnique({
+          where: {
+            userId_command_idempotencyKey: {
+              userId,
+              command: "SUBMIT_LISTING",
+              idempotencyKey: key,
+            },
+          },
+        });
+        if (!raced) throw error;
+        if (raced.requestHash !== hash) return { kind: "IDEMPOTENCY_CONFLICT" as const };
+        if (!raced.listingId) return { kind: "NOT_FOUND" as const };
+        await this.findAccessible(userId, raced.listingId);
+        return {
+          kind: "REPLAY" as const,
+          response: raced.responseBody as unknown as ListingDraftDto,
+        };
       });
-      if (result.count !== 1) return null;
-      const listing = await transaction.listing.findUniqueOrThrow({
-        where: { id: listingId },
-        include: draftInclude,
-      });
-      const dto = mapDraft(listing);
-      await transaction.listingVersion.create({
-        data: {
-          id: randomUUID(),
-          listingId,
-          version: listing.version,
-          kind: "SUBMISSION",
-          categoryVersionId: listing.categoryVersionId,
-          snapshot: snapshot(listing),
-          createdByUserId: userId,
-        },
-      });
-      await transaction.outboxEvent.create({
-        data: {
-          id: randomUUID(),
-          aggregateType: "LISTING",
-          aggregateId: listingId,
-          eventType: "LISTING_SUBMITTED",
-          payload: { listingId, listingVersion: listing.version, status: "SUBMITTED" },
-          listingId,
-        },
-      });
-      await transaction.auditEvent.create({
-        data: {
-          id: randomUUID(),
-          actorType: "USER",
-          actorId: userId,
-          action: "LISTING_SUBMITTED",
-          objectType: "LISTING",
-          objectId: listingId,
-          purpose: "SELLER_POSTING",
-          outcome: "SUCCEEDED",
-          metadata: { version: listing.version },
-        },
-      });
-      await transaction.idempotencyRecord.create({
-        data: {
-          id: randomUUID(),
-          userId,
-          command: "SUBMIT_LISTING",
-          idempotencyKey: key,
-          requestHash: hash,
-          responseStatus: 200,
-          responseBody: json(dto),
-          listingId,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
-        },
-      });
-      return listing;
-    });
-    if (!submitted) {
+    if (outcome.kind === "IDEMPOTENCY_CONFLICT")
+      return fail(
+        HttpStatus.CONFLICT,
+        "idempotency.payload_conflict",
+        "errors.idempotency.payloadConflict",
+      );
+    if (outcome.kind === "REPLAY") return outcome.response;
+    if (outcome.kind === "NOT_FOUND")
+      return fail(HttpStatus.NOT_FOUND, "listing.draft_not_found", "errors.listing.draftNotFound");
+    if (outcome.kind === "CATEGORY_INACTIVE")
+      return fail(
+        HttpStatus.BAD_REQUEST,
+        "listing.category_inactive",
+        "errors.listing.categoryInactive",
+      );
+    if (outcome.kind === "LOCATION_INACTIVE")
+      return fail(
+        HttpStatus.BAD_REQUEST,
+        "listing.location_inactive",
+        "errors.listing.locationInactive",
+      );
+    if (outcome.kind === "CONFLICT") {
+      await this.findAccessible(userId, listingId);
       const latest = await this.prisma.listing.findUniqueOrThrow({
         where: { id: listingId },
         include: draftInclude,
@@ -776,6 +948,6 @@ export class ListingDraftsService {
         latest.version,
       );
     }
-    return mapDraft(submitted);
+    return mapDraft(outcome.listing);
   }
 }

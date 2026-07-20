@@ -110,6 +110,34 @@ describe("guided listing draft API", () => {
       .expect(400);
   });
 
+  it("scopes draft creation idempotency to the authenticated actor", async () => {
+    const firstActor = await seller(209);
+    const secondActor = await seller(210);
+    const sharedKey = randomUUID();
+
+    const first = await createDraft(firstActor.headers, sharedKey).expect(201);
+    const second = await createDraft(secondActor.headers, sharedKey).expect(201);
+
+    expect(second.body.id).not.toBe(first.body.id);
+    expect(second.body.owner.id).toBe(secondActor.userId);
+  });
+
+  it("maps concurrent conflicting create-key reuse to a stable conflict", async () => {
+    const actor = await seller(213);
+    const key = randomUUID();
+    const attempts = await Promise.all([
+      createDraft(actor.headers, key),
+      request(app.getHttpServer())
+        .post("/api/v1/listing-drafts")
+        .set(actor.headers)
+        .set("idempotency-key", key)
+        .send({ intent: "BUY", categoryId: "cat-property-sale" }),
+    ]);
+
+    expect(attempts.filter(({ status }) => status === 201)).toHaveLength(1);
+    expect(attempts.filter(({ status }) => status === 409)).toHaveLength(1);
+  });
+
   it("rejects inactive categories and locations", async () => {
     const actor = await seller(203);
     await prisma.category.update({ where: { id: "cat-vehicle" }, data: { active: false } });
@@ -190,6 +218,46 @@ describe("guided listing draft API", () => {
       title: { en: "Synthetic apartment for rent" },
       publicLocation: { id: "loc-uttara", approximate: true },
     });
+
+    const cleared = await request(app.getHttpServer())
+      .patch(`/api/v1/listing-drafts/${draft.body.id}`)
+      .set(actor.headers)
+      .send({
+        expectedVersion: 2,
+        priceAmountMinor: null,
+        pricePeriod: null,
+        publicLocationId: null,
+      })
+      .expect(200);
+    expect(cleared.body).toMatchObject({ version: 3, price: null, publicLocation: null });
+
+    const resumedAfterClear = await request(app.getHttpServer())
+      .get(`/api/v1/listing-drafts/${draft.body.id}`)
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    expect(resumedAfterClear.body).toMatchObject({ price: null, publicLocation: null });
+  });
+
+  it("allows only one concurrent optimistic update for a draft version", async () => {
+    const actor = await seller(211);
+    const draft = await createDraft(actor.headers).expect(201);
+
+    const attempts = await Promise.all(
+      ["First concurrent edit", "Second concurrent edit"].map((titleEn) =>
+        request(app.getHttpServer())
+          .patch(`/api/v1/listing-drafts/${draft.body.id}`)
+          .set(actor.headers)
+          .send({ expectedVersion: 1, titleEn }),
+      ),
+    );
+    expect(attempts.filter(({ status }) => status === 200)).toHaveLength(1);
+    expect(attempts.filter(({ status }) => status === 409)).toHaveLength(1);
+
+    const versions = await prisma.listingVersion.findMany({
+      where: { listingId: draft.body.id },
+      select: { version: true },
+    });
+    expect(versions.map(({ version }) => version).sort()).toEqual([1, 2]);
   });
 
   it("prevents cross-account draft access", async () => {
@@ -229,10 +297,21 @@ describe("guided listing draft API", () => {
       data: { role: "VIEWER" },
     });
     await request(app.getHttpServer())
+      .get(`/api/v1/listing-drafts/${draft.body.id}`)
+      .set("Cookie", actor.headers.Cookie)
+      .expect(404);
+    const viewerList = await request(app.getHttpServer())
+      .get("/api/v1/listing-drafts")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    expect(viewerList.body.items).not.toContainEqual(
+      expect.objectContaining({ id: draft.body.id }),
+    );
+    await request(app.getHttpServer())
       .patch(`/api/v1/listing-drafts/${draft.body.id}`)
       .set(actor.headers)
       .send({ expectedVersion: 1, titleEn: "Denied organisation edit" })
-      .expect(403);
+      .expect(404);
     await prisma.organizationMembership.update({
       where: { id: membership.id },
       data: { role: "POSTER" },
@@ -242,6 +321,109 @@ describe("guided listing draft API", () => {
       .set(actor.headers)
       .send({ expectedVersion: 1, titleEn: "Permitted organisation edit" })
       .expect(200);
+  });
+
+  it("denies idempotency replays after organisation authority is revoked", async () => {
+    const actor = await seller(212, "PROFESSIONAL");
+    const organization = await request(app.getHttpServer())
+      .post("/api/v1/organizations")
+      .set(actor.headers)
+      .send({ name: "Synthetic Revocation Organisation" })
+      .expect(201);
+    const createKey = randomUUID();
+    const draft = await createDraft(actor.headers, createKey).expect(201);
+    const saved = await request(app.getHttpServer())
+      .patch(`/api/v1/listing-drafts/${draft.body.id}`)
+      .set(actor.headers)
+      .send({
+        expectedVersion: 1,
+        titleEn: "Synthetic revoked member submission",
+        descriptionEn: "A complete synthetic draft used to verify authority revocation behavior.",
+        priceAmountMinor: 2_000_000,
+        pricePeriod: "MONTH",
+        publicLocationId: "loc-uttara",
+        publicAttributes: {
+          propertyType: "Apartment",
+          bedrooms: 2,
+          bathrooms: 1,
+          sizeSqft: 850,
+        },
+      })
+      .expect(200);
+    const submitKey = randomUUID();
+    await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${draft.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: saved.body.version })
+      .expect(200);
+
+    await prisma.organizationMembership.update({
+      where: {
+        organizationId_userId: {
+          organizationId: organization.body.organization.id,
+          userId: actor.userId,
+        },
+      },
+      data: { status: "REVOKED" },
+    });
+
+    await createDraft(actor.headers, createKey).expect(404);
+    await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${draft.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: saved.body.version })
+      .expect(404);
+  });
+
+  it("rolls back a losing submission that reuses a command key for another listing", async () => {
+    const actor = await seller(214);
+    const drafts = await Promise.all([
+      createDraft(actor.headers).expect(201),
+      createDraft(actor.headers).expect(201),
+    ]);
+    const saved = await Promise.all(
+      drafts.map((draft, index) =>
+        request(app.getHttpServer())
+          .patch(`/api/v1/listing-drafts/${draft.body.id}`)
+          .set(actor.headers)
+          .send({
+            expectedVersion: 1,
+            titleEn: `Synthetic command-key listing ${index + 1}`,
+            descriptionEn: "A complete synthetic draft for conflicting idempotency verification.",
+            priceAmountMinor: 2_000_000 + index,
+            pricePeriod: "MONTH",
+            publicLocationId: "loc-uttara",
+            publicAttributes: {
+              propertyType: "Apartment",
+              bedrooms: 2,
+              bathrooms: 1,
+              sizeSqft: 850,
+            },
+          })
+          .expect(200),
+      ),
+    );
+    const key = randomUUID();
+    const submissions = await Promise.all(
+      drafts.map((draft, index) =>
+        request(app.getHttpServer())
+          .post(`/api/v1/listing-drafts/${draft.body.id}/submit`)
+          .set(actor.headers)
+          .set("idempotency-key", key)
+          .send({ expectedVersion: saved[index]?.body.version }),
+      ),
+    );
+
+    expect(submissions.filter(({ status }) => status === 200)).toHaveLength(1);
+    expect(submissions.filter(({ status }) => status === 409)).toHaveLength(1);
+    const stored = await prisma.listing.findMany({
+      where: { id: { in: drafts.map(({ body }) => body.id as string) } },
+      select: { status: true },
+    });
+    expect(stored.filter(({ status }) => status === "SUBMITTED")).toHaveLength(1);
+    expect(stored.filter(({ status }) => status === "DRAFT")).toHaveLength(1);
   });
 
   it("submits atomically and keeps DRAFT and SUBMITTED listings non-public", async () => {
@@ -310,6 +492,13 @@ describe("guided listing draft API", () => {
     expect(versions.some((version) => version.kind === "SUBMISSION" && version.version === 3)).toBe(
       true,
     );
+    for (const version of versions) {
+      expect(version.snapshot).toMatchObject({
+        categoryVersionId: "catver-property-rent-v1",
+        categorySchemaVersion: 1,
+        owner: { type: "INDIVIDUAL", id: actor.userId },
+      });
+    }
     expect(outbox).toHaveLength(1);
     expect(outbox[0]).toMatchObject({ eventType: "LISTING_SUBMITTED", status: "PENDING" });
     expect(search.body.items).toEqual([]);
