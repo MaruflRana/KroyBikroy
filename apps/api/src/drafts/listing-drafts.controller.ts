@@ -26,6 +26,12 @@ import {
 import { type AuthenticatedRequest } from "../auth/auth.types.js";
 import { CsrfGuard } from "../auth/csrf.guard.js";
 import { SessionGuard } from "../auth/session.guard.js";
+import {
+  apiErrorEnvelopeSchema,
+  listingDraftListSchema,
+  listingDraftSchema,
+  postingConfigurationSchema,
+} from "../common/openapi.schemas.js";
 import { ListingDraftsService } from "./listing-drafts.service.js";
 
 @Controller()
@@ -37,7 +43,10 @@ export class ListingDraftsController {
   ) {}
 
   @Get("posting/configuration")
-  @ApiOkResponse({ description: "Active categories, pinned schemas, and public locations." })
+  @ApiOkResponse({
+    description: "Active categories, pinned schemas, and public locations.",
+    schema: postingConfigurationSchema,
+  })
   @UseGuards(SessionGuard)
   configuration() {
     return this.listingDraftsService.configuration();
@@ -58,8 +67,14 @@ export class ListingDraftsController {
       },
     },
   })
-  @ApiCreatedResponse({ description: "A private actor-owned DRAFT DTO." })
-  @ApiConflictResponse({ description: "The idempotency key was reused with another payload." })
+  @ApiCreatedResponse({
+    description: "A private actor-owned DRAFT DTO.",
+    schema: listingDraftSchema,
+  })
+  @ApiConflictResponse({
+    description: "The idempotency key was reused with another payload.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   create(
     @Req() request: AuthenticatedRequest,
@@ -70,15 +85,21 @@ export class ListingDraftsController {
   }
 
   @Get("listing-drafts")
-  @ApiOkResponse({ description: "Private drafts currently authorized for the actor." })
+  @ApiOkResponse({
+    description: "Private drafts currently authorized for the actor.",
+    schema: listingDraftListSchema,
+  })
   @UseGuards(SessionGuard)
   list(@Req() request: AuthenticatedRequest) {
     return this.listingDraftsService.list(request.auth.user.id);
   }
 
   @Get("listing-drafts/:id")
-  @ApiOkResponse({ description: "A privacy-safe private draft DTO." })
-  @ApiNotFoundResponse({ description: "The draft is absent or inaccessible." })
+  @ApiOkResponse({ description: "A privacy-safe private draft DTO.", schema: listingDraftSchema })
+  @ApiNotFoundResponse({
+    description: "The draft is absent or inaccessible.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @UseGuards(SessionGuard)
   get(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
     return this.listingDraftsService.get(request.auth.user.id, id);
@@ -109,9 +130,15 @@ export class ListingDraftsController {
       },
     },
   })
-  @ApiOkResponse({ description: "The newly persisted draft version." })
-  @ApiConflictResponse({ description: "The expected version is stale or the draft is read-only." })
-  @ApiNotFoundResponse({ description: "The draft is absent or inaccessible." })
+  @ApiOkResponse({ description: "The newly persisted draft version.", schema: listingDraftSchema })
+  @ApiConflictResponse({
+    description: "The expected version is stale or the draft is read-only.",
+    schema: apiErrorEnvelopeSchema,
+  })
+  @ApiNotFoundResponse({
+    description: "The draft is absent or inaccessible.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   update(@Req() request: AuthenticatedRequest, @Param("id") id: string, @Body() body: unknown) {
     return this.listingDraftsService.update(request.auth.user.id, id, body);
@@ -129,9 +156,18 @@ export class ListingDraftsController {
       properties: { expectedVersion: { type: "integer", minimum: 1 } },
     },
   })
-  @ApiOkResponse({ description: "The private, read-only SUBMITTED draft DTO." })
-  @ApiConflictResponse({ description: "The version or idempotency payload conflicts." })
-  @ApiNotFoundResponse({ description: "The draft is absent or inaccessible." })
+  @ApiOkResponse({
+    description: "The private, read-only SUBMITTED draft DTO.",
+    schema: listingDraftSchema,
+  })
+  @ApiConflictResponse({
+    description: "The version or idempotency payload conflicts.",
+    schema: apiErrorEnvelopeSchema,
+  })
+  @ApiNotFoundResponse({
+    description: "The draft is absent or inaccessible.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @HttpCode(HttpStatus.OK)
   @UseGuards(SessionGuard, CsrfGuard)
   submit(
@@ -144,15 +180,24 @@ export class ListingDraftsController {
   }
 
   @Get("seller/listings")
-  @ApiOkResponse({ description: "Actor-scoped DRAFT and SUBMITTED listings." })
+  @ApiOkResponse({
+    description: "Actor-scoped DRAFT and SUBMITTED listings.",
+    schema: listingDraftListSchema,
+  })
   @UseGuards(SessionGuard)
   sellerListings(@Req() request: AuthenticatedRequest) {
     return this.listingDraftsService.list(request.auth.user.id);
   }
 
   @Get("seller/listings/:id")
-  @ApiOkResponse({ description: "An actor-scoped DRAFT or SUBMITTED listing." })
-  @ApiNotFoundResponse({ description: "The listing is absent or inaccessible." })
+  @ApiOkResponse({
+    description: "An actor-scoped DRAFT or SUBMITTED listing.",
+    schema: listingDraftSchema,
+  })
+  @ApiNotFoundResponse({
+    description: "The listing is absent or inaccessible.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @UseGuards(SessionGuard)
   sellerListing(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
     return this.listingDraftsService.get(request.auth.user.id, id);

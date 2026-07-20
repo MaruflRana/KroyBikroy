@@ -75,6 +75,26 @@ describe("account access API", () => {
     expect(JSON.stringify(response.body)).not.toContain(TEST_OTP_CODE);
   });
 
+  it("rejects null and undocumented OTP request fields with the stable envelope", async () => {
+    const nullChallenge = await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/challenges")
+      .set("content-type", "application/json")
+      .send("null")
+      .expect(400);
+    expect(nullChallenge.body).toMatchObject({
+      error: { code: "request.failed", retryable: false },
+    });
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/challenges")
+      .send({ phone: phoneFor(120), undocumented: true })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/verifications")
+      .set("content-type", "application/json")
+      .send("null")
+      .expect(400);
+  });
+
   it("expires OTP challenges", async () => {
     const response = await challenge(phoneFor(102));
     await prisma.otpChallenge.update({

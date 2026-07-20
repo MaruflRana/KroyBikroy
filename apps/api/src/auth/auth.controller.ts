@@ -13,19 +13,29 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import {
+  ApiBadRequestResponse,
   ApiBody,
+  ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
+  ApiGoneResponse,
   ApiHeader,
   ApiNoContentResponse,
   ApiOkResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
 import type { Response } from "express";
 
 import { sessionCookieOptions } from "@kroybikroy/domain";
 
+import {
+  apiErrorEnvelopeSchema,
+  authStateResponseSchema,
+  sessionsResponseSchema,
+} from "../common/openapi.schemas.js";
 import { AuthService } from "./auth.service.js";
 import { type AuthenticatedRequest } from "./auth.types.js";
 import { CsrfGuard } from "./csrf.guard.js";
@@ -57,8 +67,17 @@ export class AuthController {
       },
     },
   })
-  requestChallenge(@Body() body: { phone?: unknown }) {
-    return this.authService.requestChallenge(body.phone);
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiTooManyRequestsResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiServiceUnavailableResponse({ schema: apiErrorEnvelopeSchema })
+  requestChallenge(@Body() body: unknown) {
+    const record =
+      typeof body === "object" && body !== null && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
+    return this.authService.requestChallenge(
+      Object.keys(record).every((key) => key === "phone") ? record.phone : undefined,
+    );
   }
 
   @Post("otp/verifications")
@@ -73,12 +92,25 @@ export class AuthController {
       },
     },
   })
-  @ApiCreatedResponse({ description: "Verification succeeded and secure cookies were issued." })
-  async verifyChallenge(
-    @Body() body: { challengeId?: unknown; code?: unknown },
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const result = await this.authService.verifyChallenge(body.challengeId, body.code);
+  @ApiCreatedResponse({
+    description: "Verification succeeded and secure cookies were issued.",
+    schema: authStateResponseSchema,
+  })
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiConflictResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiGoneResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiTooManyRequestsResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiServiceUnavailableResponse({ schema: apiErrorEnvelopeSchema })
+  async verifyChallenge(@Body() body: unknown, @Res({ passthrough: true }) response: Response) {
+    const record =
+      typeof body === "object" && body !== null && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
+    const allowed = Object.keys(record).every((key) => key === "challengeId" || key === "code");
+    const result = await this.authService.verifyChallenge(
+      allowed ? record.challengeId : undefined,
+      allowed ? record.code : undefined,
+    );
     const production = process.env.NODE_ENV === "production";
     response.cookie(
       SESSION_COOKIE,
@@ -97,8 +129,14 @@ export class AuthController {
 
   @Get("me")
   @ApiCookieAuth("kb_session")
-  @ApiOkResponse({ description: "Current privacy-safe account and session summary." })
-  @ApiUnauthorizedResponse({ description: "The session is missing, expired, or revoked." })
+  @ApiOkResponse({
+    description: "Current privacy-safe account and session summary.",
+    schema: authStateResponseSchema,
+  })
+  @ApiUnauthorizedResponse({
+    description: "The session is missing, expired, or revoked.",
+    schema: apiErrorEnvelopeSchema,
+  })
   @UseGuards(SessionGuard)
   me(@Req() request: AuthenticatedRequest) {
     return this.authService.me(request.auth);
@@ -122,7 +160,10 @@ export class AuthController {
 
   @Get("sessions")
   @ApiCookieAuth("kb_session")
-  @ApiOkResponse({ description: "Active, non-secret session metadata." })
+  @ApiOkResponse({
+    description: "Active, non-secret session metadata.",
+    schema: sessionsResponseSchema,
+  })
   @UseGuards(SessionGuard)
   sessions(@Req() request: AuthenticatedRequest) {
     return this.authService.sessions(request.auth.user.id);
