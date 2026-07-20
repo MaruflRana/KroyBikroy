@@ -4,7 +4,7 @@ const optionalAcceptanceCode = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z
     .string()
-    .regex(/^\d{4,10}$/u, "ACCEPTANCE_OTP_CODE must contain 4 to 10 digits")
+    .regex(/^\d{6,10}$/u, "ACCEPTANCE_OTP_CODE must contain 6 to 10 digits")
     .optional(),
 );
 

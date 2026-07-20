@@ -6,6 +6,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AppModule } from "../src/app.module.js";
+import { AuthService } from "../src/auth/auth.service.js";
 import { configureApp } from "../src/bootstrap.js";
 
 const TEST_OTP_CODE = randomInt(100_000, 1_000_000).toString();
@@ -101,6 +102,28 @@ describe("account access API", () => {
       .expect(409);
   });
 
+  it("consumes an OTP exactly once under concurrent verification", async () => {
+    const sessionsBefore = await prisma.session.count({
+      where: { user: { phoneIdentities: { some: { phoneE164: phoneFor(111) } } } },
+    });
+    const response = await challenge(phoneFor(111));
+    const attempts = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        request(app.getHttpServer()).post("/api/v1/auth/otp/verifications").send({
+          challengeId: response.body.challengeId,
+          code: TEST_OTP_CODE,
+        }),
+      ),
+    );
+
+    expect(attempts.filter(({ status }) => status === 201)).toHaveLength(1);
+    expect(attempts.filter(({ status }) => status === 409)).toHaveLength(5);
+    const createdSessions = await prisma.session.count({
+      where: { user: { phoneIdentities: { some: { phoneE164: phoneFor(111) } } } },
+    });
+    expect(createdSessions - sessionsBefore).toBe(1);
+  });
+
   it("locks a challenge after the failed-attempt limit", async () => {
     const response = await challenge(phoneFor(104));
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -115,6 +138,76 @@ describe("account access API", () => {
       .expect(429);
   });
 
+  it("enforces failed-attempt limits atomically under concurrency", async () => {
+    const response = await challenge(phoneFor(112));
+    const attempts = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        request(app.getHttpServer()).post("/api/v1/auth/otp/verifications").send({
+          challengeId: response.body.challengeId,
+          code: INCORRECT_OTP_CODE,
+        }),
+      ),
+    );
+
+    expect(attempts.filter(({ status }) => status === 401)).toHaveLength(5);
+    expect(attempts.filter(({ status }) => status === 429)).toHaveLength(3);
+    const stored = await prisma.otpChallenge.findUniqueOrThrow({
+      where: { id: response.body.challengeId as string },
+    });
+    expect(stored.failedAttempts).toBe(5);
+  });
+
+  it("shares the failed-attempt budget across repeated challenges", async () => {
+    const phone = phoneFor(113);
+    const first = await challenge(phone);
+    const second = await challenge(phone);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/otp/verifications")
+        .send({ challengeId: first.body.challengeId, code: INCORRECT_OTP_CODE })
+        .expect(401);
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/otp/verifications")
+        .send({ challengeId: second.body.challengeId, code: INCORRECT_OTP_CODE })
+        .expect(401);
+    }
+
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/verifications")
+      .send({ challengeId: second.body.challengeId, code: TEST_OTP_CODE })
+      .expect(429);
+  });
+
+  it("invalidates every outstanding challenge after successful verification", async () => {
+    const phone = phoneFor(114);
+    const first = await challenge(phone);
+    const second = await challenge(phone);
+
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/verifications")
+      .send({ challengeId: first.body.challengeId, code: TEST_OTP_CODE })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/otp/verifications")
+      .send({ challengeId: second.body.challengeId, code: TEST_OTP_CODE })
+      .expect(409);
+  });
+
+  it("fails closed when verification starts with OTP mode disabled", async () => {
+    const response = await challenge(phoneFor(116));
+    process.env.AUTH_OTP_MODE = "disabled";
+    try {
+      const disabledService = new AuthService(prisma as never);
+      await expect(
+        disabledService.verifyChallenge(response.body.challengeId, TEST_OTP_CODE),
+      ).rejects.toMatchObject({ status: 503 });
+    } finally {
+      process.env.AUTH_OTP_MODE = "acceptance";
+    }
+  });
+
   it("applies the hourly resend limit", async () => {
     const phone = phoneFor(105);
     await challenge(phone);
@@ -124,6 +217,21 @@ describe("account access API", () => {
       .post("/api/v1/auth/otp/challenges")
       .send({ phone })
       .expect(429);
+  });
+
+  it("applies the resend limit atomically across equivalent phone formats", async () => {
+    const localPhone = "01700000115";
+    const equivalentPhones = [localPhone, "+8801700000115", "8801700000115", "01700 000115"];
+    const attempts = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        request(app.getHttpServer())
+          .post("/api/v1/auth/otp/challenges")
+          .send({ phone: equivalentPhones[index % equivalentPhones.length] }),
+      ),
+    );
+
+    expect(attempts.filter(({ status }) => status === 201)).toHaveLength(3);
+    expect(attempts.filter(({ status }) => status === 429)).toHaveLength(5);
   });
 
   it("sets an HttpOnly SameSite session cookie and a separate CSRF cookie", async () => {
@@ -227,6 +335,43 @@ describe("account access API", () => {
       onboardingComplete: true,
     });
     expect(JSON.stringify(completed.body)).not.toMatch(/ADMIN|MODERATOR|SUPPORT|OPERATIONS/iu);
+  });
+
+  it("locks the account path atomically during concurrent onboarding", async () => {
+    const existingIdentity = await prisma.phoneIdentity.findUnique({
+      where: { phoneE164: phoneFor(117) },
+    });
+    if (existingIdentity) {
+      await prisma.auditEvent.deleteMany({ where: { actorId: existingIdentity.userId } });
+      await prisma.userAccount.delete({ where: { id: existingIdentity.userId } });
+    }
+    const response = await authenticate(phoneFor(117));
+    const cookies = response.headers["set-cookie"] as unknown as string[];
+    const headers = {
+      Cookie: cookies.map((value) => value.split(";", 1)[0]).join("; "),
+      Origin: WEB_ORIGIN,
+      "x-csrf-token": cookieValue(cookies, "kb_csrf"),
+    };
+    const attempts = await Promise.all([
+      request(app.getHttpServer()).patch("/api/v1/account").set(headers).send({
+        displayName: "Concurrent individual seller",
+        preferredLocale: "EN",
+        accountPath: "INDIVIDUAL_SELLER",
+      }),
+      request(app.getHttpServer()).patch("/api/v1/account").set(headers).send({
+        displayName: "Concurrent professional",
+        preferredLocale: "EN",
+        accountPath: "PROFESSIONAL",
+      }),
+    ]);
+
+    expect(attempts.filter(({ status }) => status === 200)).toHaveLength(1);
+    expect(attempts.filter(({ status }) => status === 400)).toHaveLength(1);
+    const accountId = response.body.account.id as string;
+    const audits = await prisma.auditEvent.count({
+      where: { actorId: accountId, action: "ONBOARDING_COMPLETED", outcome: "SUCCEEDED" },
+    });
+    expect(audits).toBe(1);
   });
 
   it("creates and selects a synthetic professional organisation", async () => {

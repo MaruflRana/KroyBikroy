@@ -58,22 +58,27 @@ export class AccountService {
     ) {
       return fail("account.invalid", "errors.account.invalid");
     }
-    const existing = await this.prisma.userAccount.findUniqueOrThrow({ where: { id: userId } });
-    if (existing.accountPath && existing.accountPath !== record.accountPath) {
-      return fail("account.path_locked", "errors.account.pathLocked");
-    }
+    const displayName = record.displayName.trim();
+    const preferredLocale = record.preferredLocale;
     const accountPath = record.accountPath as "INDIVIDUAL" | "INDIVIDUAL_SELLER" | "PROFESSIONAL";
-    const [account] = await this.prisma.$transaction([
-      this.prisma.userAccount.update({
+    const account = await this.prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR UPDATE`,
+      );
+      const existing = await transaction.userAccount.findUniqueOrThrow({ where: { id: userId } });
+      if (existing.accountPath && existing.accountPath !== accountPath) {
+        return fail("account.path_locked", "errors.account.pathLocked");
+      }
+      const updated = await transaction.userAccount.update({
         where: { id: userId },
         data: {
-          displayName: record.displayName.trim(),
-          preferredLocale: record.preferredLocale,
+          displayName,
+          preferredLocale,
           accountPath,
           onboardingCompletedAt: existing.onboardingCompletedAt ?? new Date(),
         },
-      }),
-      this.prisma.auditEvent.create({
+      });
+      await transaction.auditEvent.create({
         data: {
           id: randomUUID(),
           actorType: "USER",
@@ -85,8 +90,9 @@ export class AccountService {
           outcome: "SUCCEEDED",
           metadata: { accountPath },
         },
-      }),
-    ]);
+      });
+      return updated;
+    });
     return { account: mapAccount(account) };
   }
 

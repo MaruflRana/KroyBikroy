@@ -36,9 +36,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     if (status >= 500) {
       const errorName = exception instanceof Error ? exception.name : "UnknownError";
-      const errorMessage =
-        exception instanceof Error ? exception.message : "Unhandled non-error value";
-      this.logger.error(`${errorName}: ${errorMessage}`);
+      this.logger.error(errorName);
     }
     const source = exception instanceof HttpException ? exception.getResponse() : null;
     const definition: PublicApiErrorDefinition = isPublicDefinition(source)

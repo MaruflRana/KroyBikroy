@@ -15,6 +15,12 @@ const OTP_RESEND_LIMIT = 3;
 const OTP_MAX_ATTEMPTS = 5;
 const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 
+async function lockPhone(transaction: Prisma.TransactionClient, phoneE164: string): Promise<void> {
+  await transaction.$executeRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${phoneE164}, 0))`,
+  );
+}
+
 function apiError(status: HttpStatus, code: string, messageKey: string): never {
   throw new PublicApiException(status, { code, messageKey, retryable: false });
 }
@@ -59,17 +65,6 @@ export class AuthService {
       );
     }
 
-    const recentCount = await this.prisma.otpChallenge.count({
-      where: { phoneE164, createdAt: { gte: new Date(Date.now() - OTP_RESEND_WINDOW_MS) } },
-    });
-    if (recentCount >= OTP_RESEND_LIMIT) {
-      return apiError(
-        HttpStatus.TOO_MANY_REQUESTS,
-        "auth.otp_resend_limited",
-        "errors.auth.otpResendLimited",
-      );
-    }
-
     const id = randomUUID();
     const expiresAt = new Date(Date.now() + OTP_LIFETIME_MS);
     const codeHash = hashOtp(
@@ -77,11 +72,22 @@ export class AuthService {
       this.environment.acceptanceOtpCode,
       this.environment.otpHashSecret,
     );
-    await this.prisma.$transaction([
-      this.prisma.otpChallenge.create({
+    await this.prisma.$transaction(async (transaction) => {
+      await lockPhone(transaction, phoneE164);
+      const recentCount = await transaction.otpChallenge.count({
+        where: { phoneE164, createdAt: { gte: new Date(Date.now() - OTP_RESEND_WINDOW_MS) } },
+      });
+      if (recentCount >= OTP_RESEND_LIMIT) {
+        return apiError(
+          HttpStatus.TOO_MANY_REQUESTS,
+          "auth.otp_resend_limited",
+          "errors.auth.otpResendLimited",
+        );
+      }
+      await transaction.otpChallenge.create({
         data: { id, phoneE164, codeHash, expiresAt, maxAttempts: OTP_MAX_ATTEMPTS },
-      }),
-      this.prisma.auditEvent.create({
+      });
+      await transaction.auditEvent.create({
         data: {
           id: randomUUID(),
           actorType: "ANONYMOUS",
@@ -92,8 +98,8 @@ export class AuthService {
           outcome: "SUCCEEDED",
           metadata: { deliveryAdapter: "acceptance" },
         },
-      }),
-    ]);
+      });
+    });
     return { challengeId: id, expiresAt: expiresAt.toISOString(), retryAfterSeconds: 30 };
   }
 
@@ -101,44 +107,58 @@ export class AuthService {
     if (typeof challengeId !== "string" || typeof rawCode !== "string") {
       return apiError(HttpStatus.BAD_REQUEST, "auth.otp_invalid", "errors.auth.otpInvalid");
     }
-    if (!this.environment.otpHashSecret) {
+    const otpHashSecret = this.environment.otpHashSecret;
+    if (this.environment.otpMode !== "acceptance" || !otpHashSecret) {
       return apiError(
         HttpStatus.SERVICE_UNAVAILABLE,
         "auth.otp_delivery_unavailable",
         "errors.auth.otpDeliveryUnavailable",
       );
     }
-    const challenge = await this.prisma.otpChallenge.findUnique({ where: { id: challengeId } });
-    if (!challenge)
+    const initialChallenge = await this.prisma.otpChallenge.findUnique({
+      where: { id: challengeId },
+      select: { phoneE164: true },
+    });
+    if (!initialChallenge)
       return apiError(
         HttpStatus.NOT_FOUND,
         "auth.challenge_not_found",
         "errors.auth.challengeNotFound",
       );
-    if (challenge.consumedAt)
-      return apiError(HttpStatus.CONFLICT, "auth.otp_already_used", "errors.auth.otpAlreadyUsed");
-    if (challenge.expiresAt <= new Date())
-      return apiError(HttpStatus.GONE, "auth.otp_expired", "errors.auth.otpExpired");
-    if (challenge.failedAttempts >= challenge.maxAttempts) {
-      return apiError(
-        HttpStatus.TOO_MANY_REQUESTS,
-        "auth.otp_attempts_exhausted",
-        "errors.auth.otpAttemptsExhausted",
-      );
-    }
+    const rawSessionToken = randomBytes(32).toString("base64url");
+    const rawCsrfToken = randomBytes(24).toString("base64url");
+    const sessionId = randomUUID();
+    const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
+    const result = await this.prisma.$transaction(async (transaction) => {
+      await lockPhone(transaction, initialChallenge.phoneE164);
+      const challenge = await transaction.otpChallenge.findUnique({ where: { id: challengeId } });
+      if (!challenge) return { outcome: "NOT_FOUND" as const };
+      if (challenge.consumedAt) return { outcome: "USED" as const };
+      const now = new Date();
+      if (challenge.expiresAt <= now) return { outcome: "EXPIRED" as const };
 
-    const candidateHash = hashOtp(challenge.id, rawCode, this.environment.otpHashSecret);
-    const valid = timingSafeEqual(
-      Buffer.from(candidateHash, "hex"),
-      Buffer.from(challenge.codeHash, "hex"),
-    );
-    if (!valid) {
-      await this.prisma.$transaction([
-        this.prisma.otpChallenge.update({
+      const failureBudget = await transaction.otpChallenge.aggregate({
+        where: {
+          phoneE164: challenge.phoneE164,
+          createdAt: { gte: new Date(now.getTime() - OTP_RESEND_WINDOW_MS) },
+        },
+        _sum: { failedAttempts: true },
+      });
+      if ((failureBudget._sum.failedAttempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+        return { outcome: "EXHAUSTED" as const };
+      }
+
+      const candidateHash = hashOtp(challenge.id, rawCode, otpHashSecret);
+      const valid = timingSafeEqual(
+        Buffer.from(candidateHash, "hex"),
+        Buffer.from(challenge.codeHash, "hex"),
+      );
+      if (!valid) {
+        await transaction.otpChallenge.update({
           where: { id: challenge.id },
           data: { failedAttempts: { increment: 1 } },
-        }),
-        this.prisma.auditEvent.create({
+        });
+        await transaction.auditEvent.create({
           data: {
             id: randomUUID(),
             actorType: "ANONYMOUS",
@@ -149,21 +169,14 @@ export class AuthService {
             outcome: "FAILED",
             metadata: { reason: "INVALID_CODE" },
           },
-        }),
-      ]);
-      return apiError(HttpStatus.UNAUTHORIZED, "auth.otp_invalid", "errors.auth.otpInvalid");
-    }
+        });
+        return { outcome: "INVALID" as const };
+      }
 
-    const rawSessionToken = randomBytes(32).toString("base64url");
-    const rawCsrfToken = randomBytes(24).toString("base64url");
-    const sessionId = randomUUID();
-    const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
-    const result = await this.prisma.$transaction(async (transaction) => {
-      const consumeResult = await transaction.otpChallenge.updateMany({
-        where: { id: challenge.id, consumedAt: null, expiresAt: { gt: new Date() } },
-        data: { consumedAt: new Date() },
+      await transaction.otpChallenge.updateMany({
+        where: { phoneE164: challenge.phoneE164, consumedAt: null },
+        data: { consumedAt: now },
       });
-      if (consumeResult.count !== 1) return null;
 
       const identity = await transaction.phoneIdentity.findUnique({
         where: { phoneE164: challenge.phoneE164 },
@@ -218,10 +231,26 @@ export class AuthService {
           },
         ],
       });
-      return { user, session };
+      return { outcome: "VERIFIED" as const, user, session };
     });
-    if (!result)
+    if (result.outcome === "NOT_FOUND")
+      return apiError(
+        HttpStatus.NOT_FOUND,
+        "auth.challenge_not_found",
+        "errors.auth.challengeNotFound",
+      );
+    if (result.outcome === "USED")
       return apiError(HttpStatus.CONFLICT, "auth.otp_already_used", "errors.auth.otpAlreadyUsed");
+    if (result.outcome === "EXPIRED")
+      return apiError(HttpStatus.GONE, "auth.otp_expired", "errors.auth.otpExpired");
+    if (result.outcome === "EXHAUSTED")
+      return apiError(
+        HttpStatus.TOO_MANY_REQUESTS,
+        "auth.otp_attempts_exhausted",
+        "errors.auth.otpAttemptsExhausted",
+      );
+    if (result.outcome === "INVALID")
+      return apiError(HttpStatus.UNAUTHORIZED, "auth.otp_invalid", "errors.auth.otpInvalid");
     return {
       account: accountDto(result.user),
       session: { id: result.session.id, expiresAt: result.session.expiresAt.toISOString() },
@@ -286,28 +315,30 @@ export class AuthService {
   }
 
   async revokeSession(userId: string, sessionId: string): Promise<void> {
-    const result = await this.prisma.session.updateMany({
-      where: { id: sessionId, userId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    if (result.count === 0)
-      return apiError(
-        HttpStatus.NOT_FOUND,
-        "auth.session_not_found",
-        "errors.auth.sessionNotFound",
-      );
-    await this.prisma.auditEvent.create({
-      data: {
-        id: randomUUID(),
-        actorType: "USER",
-        actorId: userId,
-        action: "SESSION_REVOKED",
-        objectType: "SESSION",
-        objectId: sessionId,
-        purpose: "ACCOUNT_SECURITY",
-        outcome: "SUCCEEDED",
-        metadata: Prisma.JsonNull,
-      },
+    await this.prisma.$transaction(async (transaction) => {
+      const result = await transaction.session.updateMany({
+        where: { id: sessionId, userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      if (result.count === 0)
+        return apiError(
+          HttpStatus.NOT_FOUND,
+          "auth.session_not_found",
+          "errors.auth.sessionNotFound",
+        );
+      await transaction.auditEvent.create({
+        data: {
+          id: randomUUID(),
+          actorType: "USER",
+          actorId: userId,
+          action: "SESSION_REVOKED",
+          objectType: "SESSION",
+          objectId: sessionId,
+          purpose: "ACCOUNT_SECURITY",
+          outcome: "SUCCEEDED",
+          metadata: Prisma.JsonNull,
+        },
+      });
     });
   }
 }

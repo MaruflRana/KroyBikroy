@@ -85,4 +85,15 @@ describe("environment validation", () => {
       }),
     ).toThrow(/ACCEPTANCE_OTP_CODE|AUTH_OTP_HASH_SECRET/u);
   });
+
+  it.each(["1234", "12345"])("rejects an acceptance OTP shorter than six digits", (code) => {
+    expect(() =>
+      parseEnvironment({
+        ...validEnvironment,
+        AUTH_OTP_MODE: "acceptance",
+        ACCEPTANCE_OTP_CODE: code,
+        AUTH_OTP_HASH_SECRET: TEST_OTP_HASH_SECRET,
+      }),
+    ).toThrow(/ACCEPTANCE_OTP_CODE/u);
+  });
 });
