@@ -12,7 +12,7 @@ test.describe("authenticated seller journey", () => {
   test("signs in, resumes an autosaved property-rent draft, previews, and submits it privately", async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
     const unique = Date.now() % 1_000_000;
     const title = `Synthetic acceptance apartment ${unique}`;
@@ -40,6 +40,8 @@ test.describe("authenticated seller journey", () => {
       timeout: 30_000,
     });
     const editorUrl = new URL(page.url());
+    const draftId = editorUrl.pathname.split("/").at(-1);
+    if (!draftId) throw new Error("Draft route did not include an identifier.");
     await page.goto(`${editorUrl.pathname}/submitted?lang=en`);
     await expect(page).toHaveURL(
       new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
@@ -86,6 +88,70 @@ test.describe("authenticated seller journey", () => {
     await expect(page).toHaveURL(/\/post\?/);
     await page.getByRole("link", { name: "Resume draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(historyDescription);
+    await page.getByRole("link", { name: "KroyBikroy home" }).click();
+    await expect(page).toHaveURL(/\/\?lang=en/);
+    await page.goBack();
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    const forwardDescription = `${historyDescription} Forward traversal also persists.`;
+    await page.getByLabel("Description (English)").fill(forwardDescription);
+    const forwardSave = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+    );
+    await page.evaluate(() => window.history.forward());
+    expect((await forwardSave).ok()).toBe(true);
+    await expect(page).toHaveURL(/\/\?lang=en/);
+    await page.goto("/post?lang=en");
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(forwardDescription);
+
+    await page.getByRole("link", { name: "KroyBikroy home" }).click();
+    await expect(page).toHaveURL(/\/\?lang=en/);
+    await page.goBack();
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    let failNextSave = true;
+    await page.route("**/api/v1/listing-drafts/*", async (route) => {
+      if (route.request().method() === "PATCH" && failNextSave) {
+        failNextSave = false;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: {
+              code: "test.save_unavailable",
+              messageKey: "errors.test.saveUnavailable",
+              requestId: "synthetic-request",
+              fieldErrors: [],
+              retryable: true,
+            },
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    const retryDescription = `${forwardDescription} Retry after a synthetic failure.`;
+    await page.getByLabel("Description (English)").fill(retryDescription);
+    const failedForwardSave = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+    );
+    await page.evaluate(() => window.history.forward());
+    expect((await failedForwardSave).status()).toBe(503);
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
+    await page.unroute("**/api/v1/listing-drafts/*");
+    await page.getByRole("button", { name: "Leave and resume later" }).click();
+    await page.getByRole("link", { name: "Resume draft" }).click();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
     await page.getByLabel("Price (BDT)").fill("25000");
     await page.getByLabel("Price period").selectOption("MONTH");
     await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");

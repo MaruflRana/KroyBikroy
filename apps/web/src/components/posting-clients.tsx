@@ -280,7 +280,6 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   const queuedForm = useRef<DraftForm | null>(null);
   const pendingSave = useRef<Promise<ListingDraftDto | null> | null>(null);
   const navigationInProgress = useRef(false);
-  const historyExitAllowed = useRef(false);
 
   async function load() {
     try {
@@ -355,23 +354,24 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     return operation;
   }
 
-  async function flushBeforeNavigation(navigate: () => void): Promise<void> {
-    if (navigationInProgress.current) return;
+  async function flushBeforeNavigation(navigate?: () => void): Promise<boolean> {
+    if (navigationInProgress.current) return false;
     navigationInProgress.current = true;
     try {
       let newestSerialization = "";
       do {
         const latestForm = formRef.current;
         const latestDraft = draftRef.current;
-        if (!latestForm || !latestDraft) return;
+        if (!latestForm || !latestDraft) return false;
         const saved = await persist(latestForm);
-        if (!saved) return;
+        if (!saved) return false;
         const newestForm = formRef.current;
         const newestDraft = draftRef.current;
-        if (!newestForm || !newestDraft) return;
+        if (!newestForm || !newestDraft) return false;
         newestSerialization = JSON.stringify(savePayload(newestForm, newestDraft));
       } while (newestSerialization !== lastSaved.current);
-      navigate();
+      navigate?.();
+      return true;
     } finally {
       navigationInProgress.current = false;
     }
@@ -433,26 +433,37 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
 
   useEffect(() => {
     if (!draft) return;
-    const guardKey = `draft:${draft.id}`;
-    const currentHistoryState = window.history.state as unknown;
-    const historyRecord =
-      typeof currentHistoryState === "object" && currentHistoryState !== null
-        ? (currentHistoryState as Record<string, unknown>)
-        : {};
-    const guardState = { ...historyRecord, kroyBikroyDraftGuard: guardKey };
-    if (historyRecord.kroyBikroyDraftGuard !== guardKey) {
-      window.history.pushState(guardState, "", window.location.href);
-    }
-    const flushBeforeHistoryTraversal = () => {
-      if (historyExitAllowed.current) return;
-      window.history.pushState(guardState, "", window.location.href);
-      void flushBeforeNavigation(() => {
-        historyExitAllowed.current = true;
-        window.history.go(-2);
+    const navigationApi = (
+      window as unknown as {
+        navigation?: {
+          addEventListener(type: "navigate", listener: (event: Event) => void): void;
+          removeEventListener(type: "navigate", listener: (event: Event) => void): void;
+        };
+      }
+    ).navigation;
+    const flushBeforeHistoryTraversal = (event: Event) => {
+      const navigationEvent = event as Event & {
+        canIntercept?: boolean;
+        intercept?(options: { precommitHandler: () => Promise<void> }): void;
+        navigationType?: string;
+      };
+      if (
+        navigationEvent.navigationType !== "traverse" ||
+        !navigationEvent.canIntercept ||
+        !navigationEvent.intercept
+      ) {
+        return;
+      }
+      navigationEvent.intercept({
+        precommitHandler: async () => {
+          if (!(await flushBeforeNavigation())) {
+            throw new DOMException("Draft save failed before history traversal.", "AbortError");
+          }
+        },
       });
     };
-    window.addEventListener("popstate", flushBeforeHistoryTraversal);
-    return () => window.removeEventListener("popstate", flushBeforeHistoryTraversal);
+    navigationApi?.addEventListener("navigate", flushBeforeHistoryTraversal);
+    return () => navigationApi?.removeEventListener("navigate", flushBeforeHistoryTraversal);
   }, [draft?.id]);
 
   function updateAttribute(fieldId: string, value: string | boolean) {
