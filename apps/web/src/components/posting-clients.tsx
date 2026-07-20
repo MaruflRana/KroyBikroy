@@ -326,6 +326,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }
 
   function storeDraftRecovery(): void {
+    if (recoveryBlocked.current) return;
     const currentDraft = draftRef.current;
     const currentForm = formRef.current;
     if (!currentDraft || !currentForm) return;
@@ -346,6 +347,29 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
     } catch {
       clearDraftRecovery();
       return null;
+    }
+  }
+
+  function reconcileDraftRecoveryAfterSave(
+    durableSerialization: string,
+    previousVersion: number,
+    durableDraft: ListingDraftDto,
+  ): void {
+    const recovery = readDraftRecovery();
+    if (!recovery) return;
+    const recoverySerialization = JSON.stringify(savePayload(recovery.form, durableDraft));
+    if (recoverySerialization === durableSerialization) {
+      clearDraftRecovery();
+      return;
+    }
+    if (recovery.baseVersion !== previousVersion) return;
+    try {
+      window.sessionStorage.setItem(
+        recoveryStorageKey,
+        JSON.stringify({ baseVersion: durableDraft.version, form: recovery.form }),
+      );
+    } catch {
+      // The existing recovery snapshot remains conservative when storage cannot be updated.
     }
   }
 
@@ -394,6 +418,10 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }, [form]);
 
   async function persist(currentForm: DraftForm): Promise<ListingDraftDto | null> {
+    if (recoveryBlocked.current) {
+      setSaveState("conflict");
+      return null;
+    }
     queuedForm.current = currentForm;
     if (pendingSave.current) return pendingSave.current;
     const operation = (async () => {
@@ -417,8 +445,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
           );
           lastSaved.current = serialized;
           draftRef.current = saved;
-          recoveryBlocked.current = false;
-          clearDraftRecovery();
+          reconcileDraftRecoveryAfterSave(serialized, currentDraft.version, saved);
           setDraft(saved);
           latestSaved = saved;
         } catch (caught) {
@@ -438,6 +465,10 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   }
 
   async function flushBeforeNavigation(navigate?: () => void): Promise<boolean> {
+    if (recoveryBlocked.current) {
+      setSaveState("conflict");
+      return false;
+    }
     if (navigationInProgress.current) return false;
     navigationInProgress.current = true;
     try {

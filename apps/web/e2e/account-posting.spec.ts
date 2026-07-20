@@ -14,6 +14,17 @@ test.describe("authenticated seller journey", () => {
   }) => {
     test.setTimeout(180_000);
     if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
+    await page.addInitScript(() => {
+      const browserWindow = window as Window & { NavigationPrecommitController?: unknown };
+      const nativePrecommitController = browserWindow.NavigationPrecommitController;
+      Object.defineProperty(browserWindow, "NavigationPrecommitController", {
+        configurable: true,
+        get: () =>
+          window.sessionStorage.getItem("kroybikroy:test:disable-precommit") === "true"
+            ? undefined
+            : nativePrecommitController,
+      });
+    });
     const unique = Date.now() % 1_000_000;
     const title = `Synthetic acceptance apartment ${unique}`;
 
@@ -153,16 +164,95 @@ test.describe("authenticated seller journey", () => {
     await page.getByRole("link", { name: "Resume draft" }).click();
     await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
 
-    await page.evaluate(() => {
-      Object.defineProperty(window, "NavigationPrecommitController", {
-        configurable: true,
-        value: undefined,
-      });
-    });
-    let failFallbackSave = true;
+    const conflictDescription = `${retryDescription} Must not overwrite a newer version.`;
+    await page.evaluate(
+      async ({ recoveryDraftId, recoveredDescription }) => {
+        const response = await window.fetch(
+          `http://localhost:4000/api/v1/listing-drafts/${recoveryDraftId}`,
+          { credentials: "include" },
+        );
+        if (!response.ok) throw new Error("Could not load the draft for conflict recovery setup.");
+        const loaded = (await response.json()) as {
+          version: number;
+          title: { en: string; bn: string };
+          description: { en: string; bn: string };
+          price: { amountMinor: number; period: string } | null;
+          publicLocation: { id: string } | null;
+          publicAttributes: Record<string, string | boolean>;
+        };
+        window.sessionStorage.setItem(
+          `kroybikroy:draft-recovery:${recoveryDraftId}`,
+          JSON.stringify({
+            baseVersion: loaded.version - 1,
+            form: {
+              titleEn: loaded.title.en,
+              titleBn: loaded.title.bn,
+              descriptionEn: recoveredDescription,
+              descriptionBn: loaded.description.bn,
+              priceTaka: loaded.price ? String(loaded.price.amountMinor / 100) : "",
+              pricePeriod: loaded.price?.period ?? "FIXED",
+              publicLocationId: loaded.publicLocation?.id ?? "",
+              publicAttributes: loaded.publicAttributes,
+            },
+          }),
+        );
+      },
+      { recoveryDraftId: draftId, recoveredDescription: conflictDescription },
+    );
+    await page.reload();
+    await expect(
+      page.getByText("This draft changed elsewhere. Reload it before continuing."),
+    ).toBeVisible();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(conflictDescription);
+    let conflictPatchCount = 0;
     await page.route("**/api/v1/listing-drafts/*", async (route) => {
-      if (route.request().method() === "PATCH" && failFallbackSave) {
-        failFallbackSave = false;
+      if (route.request().method() === "PATCH") conflictPatchCount += 1;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Leave and resume later" }).click();
+    await page.waitForTimeout(1_000);
+    await expect(page).toHaveURL(
+      new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
+    );
+    expect(conflictPatchCount).toBe(0);
+    await page.unroute("**/api/v1/listing-drafts/*");
+    await page.getByRole("button", { name: "Reload draft" }).click();
+    await expect(page.getByLabel("Description (English)")).toHaveValue(retryDescription);
+
+    await page.evaluate(() =>
+      window.sessionStorage.setItem("kroybikroy:test:disable-precommit", "true"),
+    );
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Listing details" })).toBeVisible();
+    expect(
+      await page.evaluate(
+        () =>
+          typeof (window as Window & { NavigationPrecommitController?: unknown })
+            .NavigationPrecommitController,
+      ),
+    ).toBe("undefined");
+    let fallbackSaveCount = 0;
+    let markFallbackSaveStarted: () => void = () => undefined;
+    let releaseFallbackSave: () => void = () => undefined;
+    const fallbackSaveStarted = new Promise<void>((resolve) => {
+      markFallbackSaveStarted = resolve;
+    });
+    const mayFinishFallbackSave = new Promise<void>((resolve) => {
+      releaseFallbackSave = resolve;
+    });
+    await page.route("**/api/v1/listing-drafts/*", async (route) => {
+      if (route.request().method() !== "PATCH") {
+        await route.continue();
+        return;
+      }
+      fallbackSaveCount += 1;
+      if (fallbackSaveCount === 1) {
+        markFallbackSaveStarted();
+        await mayFinishFallbackSave;
+        await route.continue();
+        return;
+      }
+      if (fallbackSaveCount === 2) {
         await route.fulfill({
           status: 503,
           contentType: "application/json",
@@ -180,7 +270,10 @@ test.describe("authenticated seller journey", () => {
       }
       await route.continue();
     });
-    const fallbackDescription = `${retryDescription} WebKit-compatible recovery also persists.`;
+    const firstFallbackDescription = `${retryDescription} First WebKit-compatible save.`;
+    const fallbackDescription = `${firstFallbackDescription} Latest recovery survives a queued failure.`;
+    await page.getByLabel("Description (English)").fill(firstFallbackDescription);
+    await fallbackSaveStarted;
     await page.getByLabel("Description (English)").fill(fallbackDescription);
     const failedFallbackSave = page.waitForResponse(
       (response) =>
@@ -192,15 +285,19 @@ test.describe("authenticated seller journey", () => {
       (response) =>
         response.ok() &&
         response.request().method() === "PATCH" &&
-        response.url().includes(`/api/v1/listing-drafts/${draftId}`),
+        response.url().includes(`/api/v1/listing-drafts/${draftId}`) &&
+        (response.request().postDataJSON() as { descriptionEn?: unknown }).descriptionEn ===
+          fallbackDescription,
     );
     await page.evaluate(() => window.history.back());
+    releaseFallbackSave();
     await failedFallbackSave;
     await expect(page).toHaveURL(
       new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\?lang=en`),
     );
     await expect(page.getByLabel("Description (English)")).toHaveValue(fallbackDescription);
     await recoveredFallbackSave;
+    expect(fallbackSaveCount).toBeGreaterThanOrEqual(3);
     await page.unroute("**/api/v1/listing-drafts/*");
     await page.getByLabel("Price (BDT)").fill("25000");
     await page.getByLabel("Price period").selectOption("MONTH");
