@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import { promisify } from "node:util";
 
 const acceptanceCode = process.env.ACCEPTANCE_OTP_CODE;
 const execFileAsync = promisify(execFile);
+const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 
 async function signIn(page: Page, phone: string, returnTo?: string) {
   await page.goto(`/sign-in?lang=en${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
@@ -82,7 +84,9 @@ test.describe("controlled listing publication", () => {
     await page.getByText("Individual seller", { exact: true }).click();
     await page.getByRole("button", { name: "Complete onboarding" }).click();
     await page.goto("/ops/listing-reviews");
-    await expect(page.getByRole("alert")).toContainText("review.role_required");
+    await expect(
+      page.getByText("Access unavailable: review.role_required", { exact: true }),
+    ).toBeVisible();
     const listingId = await createAndSubmit(page, title);
 
     const reviewerContext = await browser.newContext();
@@ -101,7 +105,7 @@ test.describe("controlled listing publication", () => {
     await expect(reviewerPage.getByText("NEEDS_REVISION", { exact: true })).toBeVisible();
 
     await page.goto(`/seller/listings/${listingId}?lang=en`);
-    await expect(page.getByText("Revision requested", { exact: false })).toBeVisible();
+    await expect(page.getByText("NEEDS REVISION", { exact: true })).toBeVisible();
     await expect(page.getByText("Required facts need completion", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Edit listing" }).click();
     await page
@@ -128,8 +132,10 @@ test.describe("controlled listing publication", () => {
     await expect(
       page.getByText("Approved — preparing public listing", { exact: true }),
     ).toBeVisible();
-    await execFileAsync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
-      "tsx",
+    await execFileAsync(process.execPath, [
+      tsxCli,
+      "--tsconfig",
+      "apps/worker/tsconfig.json",
       "scripts/process-listing-publication.ts",
       listingId,
     ]);
@@ -137,7 +143,11 @@ test.describe("controlled listing publication", () => {
     await page.getByRole("link", { name: "View public listing" }).click();
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await page.goto(`/search?q=${encodeURIComponent(unique)}&lang=en`);
-    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(
+      page.getByRole("article").filter({
+        has: page.getByRole("heading", { name: title, exact: true }),
+      }),
+    ).toHaveCount(1);
 
     const rejectedTitle = `Synthetic controlled rejection ${unique}`;
     const rejectedId = await createAndSubmit(page, rejectedTitle);
@@ -152,11 +162,17 @@ test.describe("controlled listing publication", () => {
     await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
     await page.goto(`/seller/listings/${rejectedId}?lang=en`);
     await expect(
-      page.getByText("This listing is not supported in the current marketplace scope"),
+      page.getByRole("heading", {
+        name: "This listing is not supported in the current marketplace scope",
+      }),
     ).toBeVisible();
     await expect(page.getByText("Appeals are not available in this slice.")).toBeVisible();
     await page.goto(`/search?q=${encodeURIComponent(rejectedTitle)}&lang=en`);
-    await expect(page.getByRole("heading", { name: rejectedTitle })).toHaveCount(0);
+    await expect(
+      page.getByRole("article").filter({
+        has: page.getByRole("heading", { name: rejectedTitle, exact: true }),
+      }),
+    ).toHaveCount(0);
 
     await reviewerContext.close();
   });

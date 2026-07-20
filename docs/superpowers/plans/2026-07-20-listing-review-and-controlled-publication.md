@@ -41,6 +41,7 @@
 ### Task 1: Pure review domain and transport contracts
 
 **Files:**
+
 - Create: `packages/domain/src/listing-review.ts`
 - Create: `packages/domain/src/listing-review.test.ts`
 - Modify: `packages/domain/src/listing.ts`
@@ -50,6 +51,7 @@
 - Modify: `packages/contracts/src/index.ts`
 
 **Interfaces:**
+
 - Produce `ListingReviewCaseStatus`, `ListingReviewDecisionType`, `assertListingReviewTransition(from, to)`, `assertReviewCaseTransition(from, to)`, `validateReviewDecision(reason, input)`, and `isReviewerEligible(input)`.
 - Produce `SellerListingDto`, `SellerReviewHistoryDto`, `ListingReviewQueueDto`, `ListingReviewCaseDto`, `ListingReviewDecisionDto`, and `PublicationProcessingState` with no Prisma imports.
 
@@ -72,11 +74,13 @@
 ### Task 2: Additive review schema and migration
 
 **Files:**
+
 - Modify: `prisma/schema.prisma`
 - Create: `prisma/migrations/20260720123000_listing_review_and_publication/migration.sql`
 - Modify: `prisma/schema.test.ts`
 
 **Interfaces:**
+
 - Produce Prisma enums `OperationalRole`, `OperationalRoleAssignmentStatus`, `ListingReviewCaseStatus`, `ListingReviewDecisionType`, `ReviewReasonOutcome`.
 - Produce models `OperationalRoleAssignment`, `ListingReviewReasonDefinition`, `ListingReviewCase`, and `ListingReviewDecision` with unique submission version, case cycle, decision case, and reason version constraints.
 - Extend `ListingStatus` with `NEEDS_REVISION` and `ListingVersionKind` with `REVISION_SAVE`, `REVIEW_APPROVAL`, and `REVIEW_REJECTION`.
@@ -100,12 +104,14 @@
 ### Task 3: Governed reasons, operational accounts, and seed preservation
 
 **Files:**
+
 - Create: `prisma/review-seed-data.ts`
 - Modify: `prisma/seed.ts`
 - Modify: `prisma/seed-data.test.ts`
 - Modify: `scripts/verify-seed-preserves-data.ts`
 
 **Interfaces:**
+
 - Export `reviewReasonSeeds`, `operationalAccountSeeds`, and `operationalRoleAssignmentSeeds` as deterministic constants.
 - Seed the four revision reasons, four rejection reasons, and `REVIEW_CHECKLIST_COMPLETED`, all version 1 and bilingual.
 - Seed credential-free synthetic reviewer/lead accounts and phone identities plus active dedicated assignments; store no OTP, password, session, or token.
@@ -133,6 +139,7 @@
 ### Task 4: Seller submission, case creation, revision saves, and resubmission
 
 **Files:**
+
 - Create: `apps/api/src/drafts/listing-draft.mapper.ts`
 - Modify: `apps/api/src/drafts/listing-drafts.service.ts`
 - Modify: `apps/api/src/drafts/listing-drafts.controller.ts`
@@ -144,6 +151,7 @@
 - Create: `apps/api/test/listing-submission-review.test.ts`
 
 **Interfaces:**
+
 - `ListingSubmissionService.submit(userId, listingId, key, body, mode)` accepts mode `INITIAL | RESUBMISSION` and returns `SellerListingDto`.
 - `createSubmissionCycle(transaction, listing, actorId)` creates one `SUBMISSION` version and one `QUEUED` case in the same transaction.
 - Expanded mapper returns owner-visible states, permitted action, publication processing state, and no internal review fields.
@@ -175,6 +183,7 @@
 ### Task 5: Operational authorization, queue, claim, release, and start
 
 **Files:**
+
 - Create: `apps/api/src/reviews/review-authorization.policy.ts`
 - Create: `apps/api/src/reviews/review-dto.mapper.ts`
 - Create: `apps/api/src/reviews/reason-definition.service.ts`
@@ -185,6 +194,7 @@
 - Create: `apps/api/test/listing-review-api.test.ts`
 
 **Interfaces:**
+
 - `ReviewAuthorizationPolicy.requireActiveRole(transaction, userId)` returns the effective active role or stable role denial.
 - `ReviewAuthorizationPolicy.assertEligible(transaction, userId, listing)` denies individual self-review and any organization membership conflict.
 - `ListingReviewsService.queue/detail/claim/release/start` returns Prisma-free review DTOs.
@@ -212,6 +222,7 @@
 ### Task 6: Governed revision, rejection, and approval decisions
 
 **Files:**
+
 - Create: `apps/api/src/reviews/listing-review-decision.service.ts`
 - Create: `apps/api/src/reviews/listing-publication.service.ts`
 - Modify: `apps/api/src/reviews/listing-reviews.controller.ts`
@@ -220,6 +231,7 @@
 - Create: `apps/api/test/listing-publication-api.test.ts`
 
 **Interfaces:**
+
 - `ListingReviewDecisionService.decide(userId, caseId, key, input)` accepts only `expectedCaseVersion`, `reviewedSubmissionVersionId`, `decisionType`, `reasonCode`, and `internalNote`.
 - `ListingPublicationService.approve(transaction, context)` changes authoritative state and writes `listing.published.v1` without touching `ListingSearchDocument`.
 
@@ -250,6 +262,7 @@
 ### Task 7: Fenced public projection and visibility gate
 
 **Files:**
+
 - Create: `apps/worker/src/listing-publication.processor.ts`
 - Create: `apps/worker/src/listing-publication.processor.test.ts`
 - Modify: `apps/worker/src/outbox.processor.ts`
@@ -262,6 +275,7 @@
 - Modify: `apps/api/test/listing-publication-api.test.ts`
 
 **Interfaces:**
+
 - `processListingPublicationEvent(database, eventId, claimedAttemptCount)` handles `listing.published.v1` and non-public cleanup with attempt-count fencing.
 - `projectionFromReviewedSnapshot(snapshot, context)` returns only `ListingSearchDocument` allowlisted fields.
 
@@ -288,6 +302,7 @@
 ### Task 8: OpenAPI and stable error-contract coverage
 
 **Files:**
+
 - Create: `apps/api/src/reviews/review-openapi.schemas.ts`
 - Modify: `apps/api/src/common/openapi.schemas.ts`
 - Modify: `apps/api/src/reviews/listing-reviews.controller.ts`
@@ -295,6 +310,7 @@
 - Modify: `apps/api/test/private-openapi.test.ts`
 
 **Interfaces:**
+
 - Export schemas for queue, case, decision, seller listing, and seller history, each with `additionalProperties: false` at sensitive boundaries.
 - Every operation documents 400/401/403/404/409 as applicable with the existing `apiErrorEnvelopeSchema`.
 
@@ -317,6 +333,7 @@
 ### Task 9: Seller and desktop-first operations interfaces
 
 **Files:**
+
 - Create: `apps/web/src/components/ops/ops-shell.tsx`
 - Create: `apps/web/src/components/ops/review-queue-client.tsx`
 - Create: `apps/web/src/components/ops/review-case-client.tsx`
@@ -338,6 +355,7 @@
 - Modify: `apps/web/src/app/globals.css`
 
 **Interfaces:**
+
 - Operations components consume only operations DTOs and expose no listing-field inputs.
 - Seller components consume only seller listing/history DTOs and never render internal notes/reviewer identity.
 
@@ -364,11 +382,13 @@
 ### Task 10: Browser journeys and security regression
 
 **Files:**
+
 - Create: `apps/web/e2e/listing-review-publication.spec.ts`
 - Modify: `apps/web/e2e/account-posting.spec.ts`
 - Modify: `playwright.config.ts`
 
 **Interfaces:**
+
 - Playwright uses local-only `ACCEPTANCE_OTP_CODE`, synthetic reviewer/lead phone identities, exact accessible names, `workers: 1`, and API+worker+web dev servers.
 
 - [ ] **Step 1: Write revision Scenario A first and verify red**
@@ -394,12 +414,14 @@
 ### Task 11: Documentation, migrations, full verification, independent review, and PR
 
 **Files:**
+
 - Create: `docs/adr/0003-listing-review-and-controlled-publication.md`
 - Modify: `README.md`
 - Modify: `.env.example` only if a new non-secret acceptance setting is actually required
 - Modify: any focused test/source files needed to fix verified Critical/Important findings
 
 **Interfaces:**
+
 - ADR records explicit cases, exact-version binding, operational role separation, governed reasons, assignment/conflict rules, controlled publication, and asynchronous projection.
 - README records routes, synthetic operations accounts, state machines, reason behavior, worker/public visibility gap, exact PowerShell setup, and exclusions.
 

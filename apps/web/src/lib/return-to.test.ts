@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import { safeReturnTo, signInHref } from "./return-to.js";
 
 describe("private authentication return paths", () => {
-  it.each(["/post/abc?lang=bn", "/seller/listings/abc?lang=en", "/account/security?lang=en"])(
-    "accepts an internal private path",
-    (path) => {
-      expect(safeReturnTo(path)).toBe(path);
-    },
-  );
+  it.each([
+    "/post/abc?lang=bn",
+    "/seller/listings/abc?lang=en",
+    "/account/security?lang=en",
+    "/ops/listing-reviews/case-1",
+  ])("accepts an internal private path", (path) => {
+    expect(safeReturnTo(path)).toBe(path);
+  });
 
   it.each([
     "https://malicious.invalid/post",
