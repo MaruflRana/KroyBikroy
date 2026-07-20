@@ -3,6 +3,11 @@ import "dotenv/config";
 import { Prisma, PrismaClient } from "@prisma/client";
 
 import { categorySeeds, EFFECTIVE_AT, listingSeeds, locationSeeds } from "./seed-data.js";
+import {
+  operationalAccountSeeds,
+  operationalRoleAssignmentSeeds,
+  reviewReasonSeeds,
+} from "./review-seed-data.js";
 
 const prisma = new PrismaClient();
 
@@ -368,15 +373,61 @@ async function seedAcceptanceAccounts(): Promise<void> {
   });
 }
 
+async function seedListingReviewConfiguration(): Promise<void> {
+  for (const reason of reviewReasonSeeds) {
+    await prisma.listingReviewReasonDefinition.upsert({
+      where: { id: reason.id },
+      create: reason,
+      update: {},
+    });
+  }
+  for (const account of operationalAccountSeeds) {
+    await prisma.userAccount.upsert({
+      where: { id: account.id },
+      create: {
+        id: account.id,
+        displayName: account.displayName,
+        preferredLocale: account.preferredLocale,
+        accountPath: account.accountPath,
+        onboardingCompletedAt: account.onboardingCompletedAt,
+      },
+      update: {
+        displayName: account.displayName,
+        preferredLocale: account.preferredLocale,
+        accountPath: account.accountPath,
+        onboardingCompletedAt: account.onboardingCompletedAt,
+      },
+    });
+    await prisma.phoneIdentity.upsert({
+      where: { id: account.phoneIdentityId },
+      create: {
+        id: account.phoneIdentityId,
+        userId: account.id,
+        phoneE164: account.syntheticPhoneE164,
+        verifiedAt: EFFECTIVE_AT,
+      },
+      update: {},
+    });
+  }
+  for (const assignment of operationalRoleAssignmentSeeds) {
+    await prisma.operationalRoleAssignment.upsert({
+      where: { id: assignment.id },
+      create: assignment,
+      update: {},
+    });
+  }
+}
+
 async function main(): Promise<void> {
   assertSafeSeedEnvironment();
   await seedCategories();
   await seedLocations();
   await seedListings();
   await seedAcceptanceAccounts();
+  await seedListingReviewConfiguration();
 
   console.log(
-    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, and 3 synthetic accounts — Demonstration data.`,
+    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, ${reviewReasonSeeds.length} review reasons, and 5 synthetic accounts - Demonstration data.`,
   );
 }
 

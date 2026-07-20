@@ -19,6 +19,13 @@ describe("Prisma marketplace schema", () => {
     "20260720081500_localize_category_schemas",
     "migration.sql",
   );
+  const listingReviewMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260720123000_listing_review_and_publication",
+    "migration.sql",
+  );
 
   it("uses typed common listing fields and governed JSON attributes", () => {
     const schema = readFileSync(schemaPath, "utf8");
@@ -88,5 +95,52 @@ describe("Prisma marketplace schema", () => {
     expect(migration).toMatch(/propertyType/u);
     expect(migration).toMatch(/'enum'/u);
     expect(migration).toMatch(/'bn'/u);
+  });
+
+  it("models explicit operational assignments and governed review entities", () => {
+    const schema = readFileSync(schemaPath, "utf8");
+    const account = schema.match(/model UserAccount \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const reviewCase = schema.match(/model ListingReviewCase \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+    const decision = schema.match(/model ListingReviewDecision \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+    const reason = schema.match(/model ListingReviewReasonDefinition \{(?<body>[\s\S]*?)\n\}/u)
+      ?.groups?.body;
+
+    expect(schema).toContain("NEEDS_REVISION");
+    expect(schema).toContain("REVISION_SAVE");
+    expect(schema).toContain("REVIEW_APPROVAL");
+    expect(schema).toContain("REVIEW_REJECTION");
+    expect(schema).toContain("model OperationalRoleAssignment {");
+    expect(account).toContain("operationalRoleAssignments");
+    expect(account).not.toMatch(/operationalRole\s+OperationalRole/u);
+    expect(reviewCase).toMatch(/submissionVersionId\s+String\s+@unique/u);
+    expect(reviewCase).toContain("@@unique([listingId, cycleNumber])");
+    expect(reviewCase).toMatch(/version\s+Int\s+@default\(1\)/u);
+    expect(reviewCase).toContain("assignedReviewerId");
+    expect(decision).toMatch(/caseId\s+String\s+@unique/u);
+    expect(decision).toContain("reviewedSubmissionVersionId");
+    expect(decision).toContain("internalNote");
+    expect(decision).toContain("resultingListingVersionId");
+    expect(reason).toContain("@@unique([code, version])");
+    expect(reason).toContain("titleEn");
+    expect(reason).toContain("titleBn");
+    expect(reason).toContain("explanationEn");
+    expect(reason).toContain("explanationBn");
+    expect(reason).toContain("internalNoteRequired");
+  });
+
+  it("adds the review schema without destructive migration statements", () => {
+    const migration = readFileSync(listingReviewMigrationPath, "utf8");
+
+    expect(migration).toMatch(/ALTER TYPE "ListingStatus" ADD VALUE 'NEEDS_REVISION'/u);
+    expect(migration).toMatch(/CREATE TABLE "ListingReviewCase"/u);
+    expect(migration).toMatch(/CREATE TABLE "ListingReviewDecision"/u);
+    expect(migration).toMatch(/CREATE TABLE "ListingReviewReasonDefinition"/u);
+    expect(migration).toMatch(/CREATE TABLE "OperationalRoleAssignment"/u);
+    expect(migration).toMatch(/ListingReviewCase_submissionVersionId_key/u);
+    expect(migration).toMatch(/ListingReviewCase_listingId_cycleNumber_key/u);
+    expect(migration).toMatch(/ListingReviewDecision_caseId_key/u);
+    expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
   });
 });

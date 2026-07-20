@@ -37,6 +37,7 @@ enum ListingStatus {
   DRAFT
   SUBMITTED
   IN_REVIEW
+  NEEDS_REVISION
   PUBLISHED
   STALE
   RESTRICTED
@@ -105,6 +106,41 @@ enum ListingOrigin {
 enum ListingVersionKind {
   DRAFT_SAVE
   SUBMISSION
+  REVISION_SAVE
+  REVIEW_APPROVAL
+  REVIEW_REJECTION
+}
+
+enum OperationalRole {
+  LISTING_REVIEWER
+  OPERATIONS_LEAD
+}
+
+enum OperationalRoleAssignmentStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum ListingReviewCaseStatus {
+  QUEUED
+  CLAIMED
+  IN_REVIEW
+  NEEDS_REVISION
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ListingReviewDecisionType {
+  NEEDS_REVISION
+  REJECTED
+  APPROVED
+}
+
+enum ReviewReasonOutcome {
+  NEEDS_REVISION
+  REJECTED
+  APPROVED
 }
 
 enum OutboxStatus {
@@ -115,22 +151,25 @@ enum OutboxStatus {
 }
 
 model UserAccount {
-  id                     String                   @id
-  displayName            String?
-  preferredLocale        AccountLocale            @default(EN)
-  accountPath            AccountPath?
-  onboardingCompletedAt  DateTime?
-  selectedOrganizationId String?
-  selectedOrganization   Organization?            @relation("SelectedOrganization", fields: [selectedOrganizationId], references: [id], onDelete: SetNull)
-  phoneIdentities        PhoneIdentity[]
-  sessions               Session[]
-  memberships            OrganizationMembership[]
-  ownedListings          Listing[]                @relation("IndividualListingOwner")
-  createdListings        Listing[]                @relation("ListingCreator")
-  listingVersions        ListingVersion[]         @relation("ListingVersionActor")
-  idempotencyRecords     IdempotencyRecord[]
-  createdAt              DateTime                 @default(now())
-  updatedAt              DateTime                 @updatedAt
+  id                         String                      @id
+  displayName                String?
+  preferredLocale            AccountLocale               @default(EN)
+  accountPath                AccountPath?
+  onboardingCompletedAt      DateTime?
+  selectedOrganizationId     String?
+  selectedOrganization       Organization?               @relation("SelectedOrganization", fields: [selectedOrganizationId], references: [id], onDelete: SetNull)
+  phoneIdentities            PhoneIdentity[]
+  sessions                   Session[]
+  memberships                OrganizationMembership[]
+  ownedListings              Listing[]                   @relation("IndividualListingOwner")
+  createdListings            Listing[]                   @relation("ListingCreator")
+  listingVersions            ListingVersion[]            @relation("ListingVersionActor")
+  idempotencyRecords         IdempotencyRecord[]
+  operationalRoleAssignments OperationalRoleAssignment[]
+  assignedReviewCases        ListingReviewCase[]         @relation("AssignedListingReviewer")
+  reviewDecisions            ListingReviewDecision[]     @relation("ListingReviewDecisionReviewer")
+  createdAt                  DateTime                    @default(now())
+  updatedAt                  DateTime                    @updatedAt
 
   @@index([selectedOrganizationId])
 }
@@ -351,6 +390,7 @@ model Listing {
   idempotencyRecords  IdempotencyRecord[]
   outboxEvents        OutboxEvent[]
   searchDocument      ListingSearchDocument?
+  reviewCases         ListingReviewCase[]
   createdAt           DateTime               @default(now())
   updatedAt           DateTime               @updatedAt
 
@@ -361,38 +401,132 @@ model Listing {
 }
 
 model ListingVersion {
-  id                String             @id
-  listingId         String
-  listing           Listing            @relation(fields: [listingId], references: [id], onDelete: Cascade)
-  version           Int
-  kind              ListingVersionKind
-  categoryVersionId String
-  categoryVersion   CategoryVersion    @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
-  snapshot          Json
-  createdByUserId   String
-  createdByUser     UserAccount        @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
-  createdAt         DateTime           @default(now())
+  id                      String                  @id
+  listingId               String
+  listing                 Listing                 @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  version                 Int
+  kind                    ListingVersionKind
+  categoryVersionId       String
+  categoryVersion         CategoryVersion         @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
+  snapshot                Json
+  createdByUserId         String
+  createdByUser           UserAccount             @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  submissionReviewCase    ListingReviewCase?      @relation("ReviewCaseSubmissionVersion")
+  reviewedDecisions       ListingReviewDecision[] @relation("ReviewedSubmissionVersion")
+  resultingReviewDecision ListingReviewDecision?  @relation("ResultingListingVersion")
+  createdAt               DateTime                @default(now())
 
   @@unique([listingId, version])
   @@index([listingId, createdAt])
 }
 
 model IdempotencyRecord {
-  id             String      @id
+  id             String             @id
   userId         String
-  user           UserAccount @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           UserAccount        @relation(fields: [userId], references: [id], onDelete: Cascade)
   command        String
   idempotencyKey String
   requestHash    String
   responseStatus Int
   responseBody   Json
   listingId      String?
-  listing        Listing?    @relation(fields: [listingId], references: [id], onDelete: SetNull)
+  listing        Listing?           @relation(fields: [listingId], references: [id], onDelete: SetNull)
+  reviewCaseId   String?
+  reviewCase     ListingReviewCase? @relation(fields: [reviewCaseId], references: [id], onDelete: SetNull)
   expiresAt      DateTime
-  createdAt      DateTime    @default(now())
+  createdAt      DateTime           @default(now())
 
   @@unique([userId, command, idempotencyKey])
   @@index([expiresAt])
+  @@index([reviewCaseId])
+}
+
+model OperationalRoleAssignment {
+  id         String                          @id
+  userId     String
+  user       UserAccount                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       OperationalRole
+  status     OperationalRoleAssignmentStatus @default(ACTIVE)
+  assignedAt DateTime                        @default(now())
+  revokedAt  DateTime?
+  createdAt  DateTime                        @default(now())
+  updatedAt  DateTime                        @updatedAt
+
+  @@unique([userId, role])
+  @@index([userId, status])
+  @@index([role, status])
+}
+
+model ListingReviewReasonDefinition {
+  id                   String                  @id
+  code                 String
+  version              Int
+  outcome              ReviewReasonOutcome
+  titleEn              String
+  titleBn              String
+  explanationEn        String
+  explanationBn        String
+  internalNoteRequired Boolean                 @default(false)
+  active               Boolean                 @default(true)
+  effectiveAt          DateTime
+  retiredAt            DateTime?
+  decisions            ListingReviewDecision[]
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  @@unique([code, version])
+  @@index([outcome, active, effectiveAt])
+}
+
+model ListingReviewCase {
+  id                  String                  @id
+  listingId           String
+  listing             Listing                 @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  submissionVersionId String                  @unique
+  submissionVersion   ListingVersion          @relation("ReviewCaseSubmissionVersion", fields: [submissionVersionId], references: [id], onDelete: Restrict)
+  cycleNumber         Int
+  status              ListingReviewCaseStatus @default(QUEUED)
+  assignedReviewerId  String?
+  assignedReviewer    UserAccount?            @relation("AssignedListingReviewer", fields: [assignedReviewerId], references: [id], onDelete: Restrict)
+  claimedAt           DateTime?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  version             Int                     @default(1)
+  decision            ListingReviewDecision?
+  idempotencyRecords  IdempotencyRecord[]
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  @@unique([listingId, cycleNumber])
+  @@index([status, createdAt])
+  @@index([assignedReviewerId, status, updatedAt])
+}
+
+model ListingReviewDecision {
+  id                          String                        @id
+  caseId                      String                        @unique
+  reviewCase                  ListingReviewCase             @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  reviewedSubmissionVersionId String
+  reviewedSubmissionVersion   ListingVersion                @relation("ReviewedSubmissionVersion", fields: [reviewedSubmissionVersionId], references: [id], onDelete: Restrict)
+  decisionType                ListingReviewDecisionType
+  reasonDefinitionId          String
+  reasonDefinition            ListingReviewReasonDefinition @relation(fields: [reasonDefinitionId], references: [id], onDelete: Restrict)
+  reviewerId                  String
+  reviewer                    UserAccount                   @relation("ListingReviewDecisionReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+  userNoticeTitleEn           String
+  userNoticeTitleBn           String
+  userNoticeExplanationEn     String
+  userNoticeExplanationBn     String
+  internalNote                String?
+  decidedAt                   DateTime                      @default(now())
+  policyVersion               String
+  resultingListingVersionId   String?                       @unique
+  resultingListingVersion     ListingVersion?               @relation("ResultingListingVersion", fields: [resultingListingVersionId], references: [id], onDelete: Restrict)
+  createdAt                   DateTime                      @default(now())
+
+  @@index([reviewerId, decidedAt])
+  @@index([reviewedSubmissionVersionId])
+  @@index([reasonDefinitionId])
 }
 
 model AuditEvent {

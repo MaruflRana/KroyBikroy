@@ -9,6 +9,7 @@ export type ListingStatus =
   | "DRAFT"
   | "SUBMITTED"
   | "IN_REVIEW"
+  | "NEEDS_REVISION"
   | "PUBLISHED"
   | "STALE"
   | "RESTRICTED"
