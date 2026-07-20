@@ -166,28 +166,65 @@ describe("guided listing draft API", () => {
 
   it("rejects inactive categories and locations", async () => {
     const actor = await seller(203);
-    await prisma.category.update({ where: { id: "cat-vehicle" }, data: { active: false } });
+    const fixtureSuffix = randomUUID();
+    const inactiveCategoryId = `cat-test-inactive-${fixtureSuffix}`;
+    await prisma.category.create({
+      data: {
+        id: inactiveCategoryId,
+        slug: `test-inactive-category-${fixtureSuffix}`,
+        active: false,
+        effectiveAt: new Date("2026-01-01T00:00:00.000Z"),
+        versions: {
+          create: {
+            id: `catver-test-inactive-${fixtureSuffix}`,
+            version: 1,
+            labelEn: "Synthetic inactive category",
+            labelBn: "নিষ্ক্রিয় পরীক্ষামূলক বিভাগ",
+            descriptionEn: "A complete category version used only for inactive-reference tests.",
+            descriptionBn: "নিষ্ক্রিয় রেফারেন্স পরীক্ষার জন্য সম্পূর্ণ বিভাগ সংস্করণ।",
+            supportedModes: ["BUY"],
+            riskTier: "LOW",
+            publicAttributeSchema: { version: 1, fields: [] },
+            active: true,
+            effectiveAt: new Date("2026-01-01T00:00:00.000Z"),
+          },
+        },
+      },
+    });
     try {
-      await request(app.getHttpServer())
+      const response = await request(app.getHttpServer())
         .post("/api/v1/listing-drafts")
         .set(actor.headers)
         .set("idempotency-key", randomUUID())
-        .send({ intent: "BUY", categoryId: "cat-vehicle" })
+        .send({ intent: "BUY", categoryId: inactiveCategoryId })
         .expect(400);
+      expect(response.body.error.code).toBe("listing.category_inactive");
     } finally {
-      await prisma.category.update({ where: { id: "cat-vehicle" }, data: { active: true } });
+      await prisma.category.delete({ where: { id: inactiveCategoryId } });
     }
 
     const draft = await createDraft(actor.headers).expect(201);
-    await prisma.locationNode.update({ where: { id: "loc-uttara" }, data: { active: false } });
+    const inactiveLocationId = `loc-test-inactive-${fixtureSuffix}`;
+    await prisma.locationNode.create({
+      data: {
+        id: inactiveLocationId,
+        slug: `test-inactive-location-${fixtureSuffix}`,
+        type: "AREA",
+        canonicalNameEn: "Synthetic inactive area",
+        canonicalNameBn: "নিষ্ক্রিয় পরীক্ষামূলক এলাকা",
+        active: false,
+        effectiveAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    });
     try {
-      await request(app.getHttpServer())
+      const response = await request(app.getHttpServer())
         .patch(`/api/v1/listing-drafts/${draft.body.id}`)
         .set(actor.headers)
-        .send({ expectedVersion: 1, publicLocationId: "loc-uttara" })
+        .send({ expectedVersion: 1, publicLocationId: inactiveLocationId })
         .expect(400);
+      expect(response.body.error.code).toBe("listing.location_inactive");
     } finally {
-      await prisma.locationNode.update({ where: { id: "loc-uttara" }, data: { active: true } });
+      await prisma.locationNode.delete({ where: { id: inactiveLocationId } });
     }
   });
 
