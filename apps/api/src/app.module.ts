@@ -22,6 +22,7 @@ import { ListingReviewsController } from "./reviews/listing-reviews.controller.j
 import { ListingReviewDecisionService } from "./reviews/listing-review-decision.service.js";
 import { ListingReviewsService } from "./reviews/listing-reviews.service.js";
 import { ReviewAuthorizationPolicy } from "./reviews/review-authorization.policy.js";
+import { ReviewQueueService } from "./reviews/review-queue.service.js";
 import { SellerReviewHistoryController } from "./reviews/seller-review-history.controller.js";
 import { SellerReviewHistoryService } from "./reviews/seller-review-history.service.js";
 import { SearchController } from "./search/search.controller.js";
@@ -54,6 +55,7 @@ import { SearchService } from "./search/search.service.js";
     ListingReviewsService,
     ListingReviewDecisionService,
     ReviewAuthorizationPolicy,
+    ReviewQueueService,
     SellerReviewHistoryService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],

@@ -222,36 +222,63 @@ describe("operations listing review API", () => {
     const older = await submitListing(435);
     const newer = await submitListing(436);
     const actor = await reviewer(437);
+    await prisma.listingReviewCase.updateMany({
+      where: { status: "CANCELLED" },
+      data: { createdAt: new Date("2000-01-01T00:00:00.000Z") },
+    });
     await prisma.listingReviewCase.update({
       where: { id: older.reviewCase.id },
-      data: { createdAt: new Date("2099-01-01T00:00:00.000Z") },
+      data: { status: "CANCELLED", createdAt: new Date("2100-01-01T00:00:00.000Z") },
     });
     await prisma.listingReviewCase.update({
       where: { id: newer.reviewCase.id },
-      data: { createdAt: new Date("2100-01-01T00:00:00.000Z") },
+      data: { status: "CANCELLED", createdAt: new Date("2100-01-01T00:00:00.000Z") },
     });
+    const expectedOrder = [older.reviewCase.id, newer.reviewCase.id].sort().reverse();
 
     const firstPage = await request(app.getHttpServer())
-      .get("/api/v1/ops/listing-reviews?status=QUEUED&limit=1")
+      .get("/api/v1/ops/listing-reviews?status=CANCELLED&limit=1")
       .set("Cookie", actor.headers.Cookie)
       .expect(200);
     expect(firstPage.body).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
     expect(firstPage.body.items).toHaveLength(1);
-    expect(firstPage.body.items[0].id).toBe(newer.reviewCase.id);
+    expect(firstPage.body.items[0].id).toBe(expectedOrder[0]);
 
+    const insertedAfterCursor = await submitListing(451);
+    await prisma.listingReviewCase.update({
+      where: { id: insertedAfterCursor.reviewCase.id },
+      data: { status: "CANCELLED", createdAt: new Date("2200-01-01T00:00:00.000Z") },
+    });
     const secondPage = await request(app.getHttpServer())
       .get("/api/v1/ops/listing-reviews")
-      .query({ status: "QUEUED", limit: 1, cursor: firstPage.body.nextCursor })
+      .query({ status: "CANCELLED", limit: 1, cursor: firstPage.body.nextCursor })
       .set("Cookie", actor.headers.Cookie)
       .expect(200);
     expect(secondPage.body.items).toHaveLength(1);
-    expect(secondPage.body.items[0].id).toBe(older.reviewCase.id);
+    expect(secondPage.body.items[0].id).toBe(expectedOrder[1]);
     expect(secondPage.body.items[0].id).not.toBe(firstPage.body.items[0].id);
+    expect(secondPage.body.items[0].id).not.toBe(insertedAfterCursor.reviewCase.id);
   });
 
   it("rejects invalid limits, malformed cursors, and cursor/filter mismatches", async () => {
     await submitListing(441);
     const actor = await reviewer(442);
+
+    const defaultPage = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?status=QUEUED")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    expect(defaultPage.body.items.length).toBeLessThanOrEqual(25);
+    expect(defaultPage.body).toMatchObject({
+      hasMore: expect.any(Boolean),
+      nextCursor: defaultPage.body.hasMore ? expect.any(String) : null,
+    });
+
+    const maximumPage = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?status=QUEUED&limit=100")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    expect(maximumPage.body.items.length).toBeLessThanOrEqual(100);
 
     const overMaximum = await request(app.getHttpServer())
       .get("/api/v1/ops/listing-reviews?limit=101")
@@ -275,6 +302,136 @@ describe("operations listing review API", () => {
       .set("Cookie", actor.headers.Cookie)
       .expect(400);
     expect(mismatch.body.error.code).toBe("review.cursor_filter_mismatch");
+  });
+
+  it("rejects cross-listing review bindings and duplicate submission or cycle inserts in PostgreSQL", async () => {
+    const first = await submitListing(443);
+    const second = await submitListing(444);
+    const actor = await reviewer(445);
+    const firstSubmission = await prisma.listingVersion.findUniqueOrThrow({
+      where: { id: first.reviewCase.submissionVersionId },
+    });
+    const secondSubmission = await prisma.listingVersion.findUniqueOrThrow({
+      where: { id: second.reviewCase.submissionVersionId },
+    });
+    const baseVersion = randomInt(10_000, 100_000);
+    const validVersionId = randomUUID();
+    const sameListingVersionId = randomUUID();
+    const otherListingVersionId = randomUUID();
+    const validCaseId = randomUUID();
+    const validCycle = randomInt(10_000, 100_000);
+    await prisma.listingVersion.createMany({
+      data: [
+        {
+          id: validVersionId,
+          listingId: first.listingId,
+          version: baseVersion,
+          kind: "SUBMISSION",
+          categoryVersionId: firstSubmission.categoryVersionId,
+          snapshot: firstSubmission.snapshot as Prisma.InputJsonValue,
+          createdByUserId: first.seller.userId,
+        },
+        {
+          id: sameListingVersionId,
+          listingId: first.listingId,
+          version: baseVersion + 1,
+          kind: "SUBMISSION",
+          categoryVersionId: firstSubmission.categoryVersionId,
+          snapshot: firstSubmission.snapshot as Prisma.InputJsonValue,
+          createdByUserId: first.seller.userId,
+        },
+        {
+          id: otherListingVersionId,
+          listingId: second.listingId,
+          version: baseVersion,
+          kind: "SUBMISSION",
+          categoryVersionId: secondSubmission.categoryVersionId,
+          snapshot: secondSubmission.snapshot as Prisma.InputJsonValue,
+          createdByUserId: second.seller.userId,
+        },
+      ],
+    });
+    try {
+      await expect(
+        prisma.listingReviewCase.create({
+          data: {
+            id: randomUUID(),
+            listingId: first.listingId,
+            submissionVersionId: otherListingVersionId,
+            cycleNumber: validCycle,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2003" });
+
+      await prisma.listingReviewCase.create({
+        data: {
+          id: validCaseId,
+          listingId: first.listingId,
+          submissionVersionId: validVersionId,
+          cycleNumber: validCycle,
+        },
+      });
+      await expect(
+        prisma.listingReviewCase.create({
+          data: {
+            id: randomUUID(),
+            listingId: first.listingId,
+            submissionVersionId: validVersionId,
+            cycleNumber: validCycle + 1,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2002" });
+      await expect(
+        prisma.listingReviewCase.create({
+          data: {
+            id: randomUUID(),
+            listingId: first.listingId,
+            submissionVersionId: sameListingVersionId,
+            cycleNumber: validCycle,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2002" });
+
+      const reason = await prisma.listingReviewReasonDefinition.findFirstOrThrow({
+        where: { outcome: "APPROVED", active: true },
+      });
+      const decisionData = {
+        listingId: first.listingId,
+        caseId: validCaseId,
+        decisionType: "APPROVED" as const,
+        reasonDefinitionId: reason.id,
+        reviewerId: actor.userId,
+        userNoticeTitleEn: reason.titleEn,
+        userNoticeTitleBn: reason.titleBn,
+        userNoticeExplanationEn: reason.explanationEn,
+        userNoticeExplanationBn: reason.explanationBn,
+        policyVersion: "constraint-test:1",
+      };
+      await expect(
+        prisma.listingReviewDecision.create({
+          data: {
+            id: randomUUID(),
+            ...decisionData,
+            reviewedSubmissionVersionId: otherListingVersionId,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2003" });
+      await expect(
+        prisma.listingReviewDecision.create({
+          data: {
+            id: randomUUID(),
+            ...decisionData,
+            reviewedSubmissionVersionId: validVersionId,
+            resultingListingVersionId: otherListingVersionId,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2003" });
+    } finally {
+      await prisma.listingReviewCase.deleteMany({ where: { id: validCaseId } });
+      await prisma.listingVersion.deleteMany({
+        where: { id: { in: [validVersionId, sameListingVersionId, otherListingVersionId] } },
+      });
+    }
   });
 
   it("rejects submission when the exact pinned category version is inactive", async () => {
@@ -1045,6 +1202,80 @@ describe("operations listing review API", () => {
     expect(parentLocationSearch.body.items).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: review.listingId })]),
     );
+
+    await prisma.listingSearchDocument.update({
+      where: { listingId: review.listingId },
+      data: {
+        listingVersion: listing.version + 50,
+        approvedSubmissionVersionId: null,
+        publicationDecisionId: null,
+        publicationVersionId: null,
+      },
+    });
+    await request(app.getHttpServer()).get(`/api/v1/listings/${listing.slug}`).expect(404);
+    const mismatchedSearch = await request(app.getHttpServer())
+      .get("/api/v1/search")
+      .query({ q: listing.titleEn })
+      .expect(200);
+    expect(mismatchedSearch.body.items).not.toContainEqual(
+      expect.objectContaining({ id: review.listingId }),
+    );
+  });
+
+  it("fails closed and retains retryability when the approved snapshot is invalid", async () => {
+    const review = await startReview(446, 447);
+    await decide(review.reviewer.headers, review.reviewCase.id, {
+      expectedCaseVersion: review.started.body.version,
+      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+      decisionType: "APPROVED",
+      reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+      internalNote: null,
+    }).expect(200);
+    const decision = await prisma.listingReviewDecision.findUniqueOrThrow({
+      where: { caseId: review.reviewCase.id },
+    });
+    const event = await prisma.outboxEvent.findUniqueOrThrow({
+      where: {
+        aggregateId_eventType: {
+          aggregateId: decision.resultingListingVersionId ?? "missing",
+          eventType: "listing.published.v1",
+        },
+      },
+    });
+    const submission = await prisma.listingVersion.findUniqueOrThrow({
+      where: { id: review.reviewCase.submissionVersionId },
+    });
+    await prisma.listingVersion.update({
+      where: { id: submission.id },
+      data: { snapshot: "invalid synthetic approved snapshot" },
+    });
+    await prisma.outboxEvent.update({
+      where: { id: event.id },
+      data: { status: "PROCESSING", attemptCount: { increment: 1 } },
+    });
+    try {
+      await expect(
+        processListingOutboxEvent(prisma, event.id, event.attemptCount + 1),
+      ).rejects.toThrow(/publication binding/iu);
+      expect(
+        await prisma.listingSearchDocument.findUnique({ where: { listingId: review.listingId } }),
+      ).toBeNull();
+      expect(await prisma.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).toMatchObject(
+        {
+          status: "PROCESSING",
+          attemptCount: event.attemptCount + 1,
+        },
+      );
+    } finally {
+      await prisma.listingVersion.update({
+        where: { id: submission.id },
+        data: { snapshot: submission.snapshot as Prisma.InputJsonValue },
+      });
+      await prisma.outboxEvent.update({
+        where: { id: event.id },
+        data: { status: "PENDING", availableAt: new Date(), lastError: null },
+      });
+    }
   });
 
   it("refuses approval when the exact bound category version is inactive", async () => {
@@ -1184,8 +1415,15 @@ describe("operations listing review API", () => {
         categoryId: listing.categoryId,
         categoryVersionId: listing.categoryVersionId,
         canonicalLocationIds: [listing.publicLocationId],
+        slug: listing.slug,
         titleEn: listing.titleEn,
         titleBn: listing.titleBn,
+        descriptionEn: listing.descriptionEn,
+        descriptionBn: listing.descriptionBn,
+        publicLocationId: listing.publicLocationId,
+        publicLocationEn: listing.publicLocationEn,
+        publicLocationBn: listing.publicLocationBn,
+        imagePath: listing.imagePath,
         normalizedTerms: listing.titleEn.toLocaleLowerCase("en").split(/\s+/u),
         publicAttributes: JSON.parse(
           JSON.stringify(listing.publicAttributes),
@@ -1195,6 +1433,7 @@ describe("operations listing review API", () => {
         pricePeriod: listing.pricePeriod,
         sellerType: listing.sellerType,
         freshnessAt: listing.freshnessAt,
+        publishedAt: listing.publishedAt ?? new Date(),
         publicationState: "PUBLISHED",
         activationVersion: 1,
       },

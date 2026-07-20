@@ -1,22 +1,14 @@
 import { HttpStatus, Inject, Injectable } from "@nestjs/common";
-import { Prisma, type ListingReviewCaseStatus } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
-import type {
-  ListingReviewCaseDto,
-  ListingReviewQueueDto,
-  OperationalRole,
-} from "@kroybikroy/contracts";
+import type { ListingReviewCaseDto, OperationalRole } from "@kroybikroy/contracts";
 
 import { PublicApiException } from "../common/public-api.exception.js";
 import { PrismaService } from "../database/prisma.service.js";
-import {
-  mapReason,
-  mapReviewCase,
-  mapReviewQueueItem,
-  reviewCaseInclude,
-} from "./review-dto.mapper.js";
+import { mapReason, mapReviewCase, reviewCaseInclude } from "./review-dto.mapper.js";
 import { ReviewAuthorizationPolicy } from "./review-authorization.policy.js";
+import { ReviewQueueService } from "./review-queue.service.js";
 
 function fail(
   status: HttpStatus,
@@ -53,6 +45,7 @@ export class ListingReviewsService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(ReviewAuthorizationPolicy)
     private readonly authorization: ReviewAuthorizationPolicy,
+    @Inject(ReviewQueueService) private readonly reviewQueue: ReviewQueueService,
   ) {}
 
   private idempotencyKey(value: string | undefined): string {
@@ -126,31 +119,12 @@ export class ListingReviewsService {
     });
   }
 
-  async queue(userId: string, status?: string): Promise<ListingReviewQueueDto> {
-    const role = await this.authorization.requireActiveRole(userId);
-    const allowed = new Set<ListingReviewCaseStatus>([
-      "QUEUED",
-      "CLAIMED",
-      "IN_REVIEW",
-      "NEEDS_REVISION",
-      "APPROVED",
-      "REJECTED",
-      "CANCELLED",
-    ]);
-    if (status && !allowed.has(status as ListingReviewCaseStatus)) {
-      return fail(HttpStatus.BAD_REQUEST, "review.status_invalid", "errors.review.statusInvalid");
-    }
-    const cases = await this.prisma.listingReviewCase.findMany({
-      where: status ? { status: status as ListingReviewCaseStatus } : {},
-      include: reviewCaseInclude,
-      orderBy: { createdAt: "desc" },
-      take: 100,
+  queue(userId: string, status?: string, limit?: string, cursor?: string) {
+    return this.reviewQueue.queue(userId, {
+      ...(status === undefined ? {} : { status }),
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === undefined ? {} : { cursor }),
     });
-    return {
-      activeRole: role,
-      items: cases.map((reviewCase) => mapReviewQueueItem(reviewCase, userId)),
-      testDataLabel: "Demonstration data",
-    };
   }
 
   async detail(userId: string, caseId: string): Promise<ListingReviewCaseDto> {

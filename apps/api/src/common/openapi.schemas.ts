@@ -481,11 +481,13 @@ const reviewQueueItemSchema: SchemaObject = {
 
 export const listingReviewQueueSchema: SchemaObject = {
   type: "object",
-  required: ["activeRole", "items", "testDataLabel"],
+  required: ["activeRole", "items", "nextCursor", "hasMore", "testDataLabel"],
   additionalProperties: false,
   properties: {
     activeRole: { type: "string", enum: ["LISTING_REVIEWER", "OPERATIONS_LEAD"] },
     items: { type: "array", items: reviewQueueItemSchema },
+    nextCursor: { type: "string", nullable: true },
+    hasMore: { type: "boolean" },
     testDataLabel: { type: "string", enum: ["Demonstration data"] },
   },
 };

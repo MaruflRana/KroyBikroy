@@ -200,7 +200,20 @@ describe("private API OpenAPI contract", () => {
       "cycles",
       "testDataLabel",
     ]);
-    expect(responseSchema(queue, 200).required).toEqual(["activeRole", "items", "testDataLabel"]);
+    expect(responseSchema(queue, 200).required).toEqual([
+      "activeRole",
+      "items",
+      "nextCursor",
+      "hasMore",
+      "testDataLabel",
+    ]);
+    expect(queue.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ in: "query", name: "status", required: false }),
+        expect.objectContaining({ in: "query", name: "limit", required: false }),
+        expect.objectContaining({ in: "query", name: "cursor", required: false }),
+      ]),
+    );
     expect(responseSchema(detail, 200).required).toEqual(
       expect.arrayContaining(["snapshot", "decision", "timeline", "activeRole"]),
     );

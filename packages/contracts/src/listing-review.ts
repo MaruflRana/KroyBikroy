@@ -126,6 +126,8 @@ export interface ListingReviewQueueItemDto {
 export interface ListingReviewQueueDto {
   activeRole: OperationalRole;
   items: ListingReviewQueueItemDto[];
+  nextCursor: string | null;
+  hasMore: boolean;
   testDataLabel: "Demonstration data";
 }
 

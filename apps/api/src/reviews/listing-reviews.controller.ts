@@ -21,6 +21,7 @@ import {
   ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiQuery,
   ApiTags,
   ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
@@ -54,9 +55,26 @@ export class ListingReviewsController {
     schema: listingReviewQueueSchema,
   })
   @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiQuery({
+    name: "status",
+    required: false,
+    enum: ["QUEUED", "CLAIMED", "IN_REVIEW", "NEEDS_REVISION", "APPROVED", "REJECTED", "CANCELLED"],
+  })
+  @ApiQuery({ name: "limit", required: false, type: Number, minimum: 1, maximum: 100 })
+  @ApiQuery({
+    name: "cursor",
+    required: false,
+    type: String,
+    description: "Opaque cursor returned by the preceding page.",
+  })
   @UseGuards(SessionGuard)
-  queue(@Req() request: AuthenticatedRequest, @Query("status") status?: string) {
-    return this.reviews.queue(request.auth.user.id, status);
+  queue(
+    @Req() request: AuthenticatedRequest,
+    @Query("status") status?: string,
+    @Query("limit") limit?: string,
+    @Query("cursor") cursor?: string,
+  ) {
+    return this.reviews.queue(request.auth.user.id, status, limit, cursor);
   }
 
   @Get(":caseId")
