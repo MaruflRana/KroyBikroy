@@ -91,11 +91,15 @@ export class OutboxProcessor implements OnModuleInit, OnModuleDestroy {
         select: { id: true, attemptCount: true },
       });
       for (const event of events) {
+        const claimTime = new Date();
         const claimed = await this.database.outboxEvent.updateMany({
           where: {
             id: event.id,
             OR: [
-              { status: { in: ["PENDING", "FAILED"] } },
+              {
+                status: { in: ["PENDING", "FAILED"] },
+                availableAt: { lte: claimTime },
+              },
               {
                 status: "PROCESSING",
                 updatedAt: { lte: new Date(Date.now() - 5 * 60 * 1_000) },

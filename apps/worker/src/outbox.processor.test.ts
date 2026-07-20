@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { processListingOutboxEvent } from "./outbox.processor.js";
+import { OutboxProcessor, processListingOutboxEvent } from "./outbox.processor.js";
 
 describe("listing lifecycle outbox processing", () => {
   it.each(["DRAFT", "SUBMITTED"])(
@@ -51,5 +51,89 @@ describe("listing lifecycle outbox processing", () => {
 
     expect(database.listing.findUnique).not.toHaveBeenCalled();
     expect(database.outboxEvent.update).not.toHaveBeenCalled();
+  });
+
+  it("rechecks retry availability in the atomic claim predicate", async () => {
+    const database = {
+      outboxEvent: {
+        findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 2 }]),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+
+    await new OutboxProcessor(database as never).drain();
+
+    expect(database.outboxEvent.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "event-1",
+        OR: [
+          {
+            status: { in: ["PENDING", "FAILED"] },
+            availableAt: { lte: expect.any(Date) },
+          },
+          { status: "PROCESSING", updatedAt: { lte: expect.any(Date) } },
+        ],
+      },
+      data: { status: "PROCESSING", attemptCount: { increment: 1 } },
+    });
+  });
+
+  it("allows only one worker to process a shared claim", async () => {
+    let claimed = false;
+    const database = {
+      outboxEvent: {
+        findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
+        updateMany: vi.fn().mockImplementation(() => {
+          if (claimed) return Promise.resolve({ count: 0 });
+          claimed = true;
+          return Promise.resolve({ count: 1 });
+        }),
+        findUnique: vi.fn().mockResolvedValue({
+          id: "event-1",
+          eventType: "LISTING_SUBMITTED",
+          aggregateId: "listing-1",
+          status: "PROCESSING",
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status: "SUBMITTED" }) },
+      listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    };
+
+    await Promise.all([
+      new OutboxProcessor(database as never).drain(),
+      new OutboxProcessor(database as never).drain(),
+    ]);
+
+    expect(database.listing.findUnique).toHaveBeenCalledOnce();
+    expect(database.outboxEvent.update).toHaveBeenCalledOnce();
+  });
+
+  it("retains safe retry state after processing fails", async () => {
+    const before = Date.now();
+    const database = {
+      outboxEvent: {
+        findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: vi.fn().mockRejectedValue(new TypeError("private payload must not be stored")),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+
+    await new OutboxProcessor(database as never).drain();
+
+    expect(database.outboxEvent.update).toHaveBeenCalledWith({
+      where: { id: "event-1" },
+      data: {
+        status: "FAILED",
+        availableAt: expect.any(Date),
+        lastError: "TypeError",
+      },
+    });
+    const update = database.outboxEvent.update.mock.calls[0]?.[0] as {
+      data: { availableAt: Date; lastError: string };
+    };
+    expect(update.data.availableAt.getTime()).toBeGreaterThan(before);
+    expect(update.data.lastError).not.toContain("private payload");
   });
 });
