@@ -1,4 +1,4 @@
-import { OperationsReviewQueueClient } from "../../../components/operations-review-clients";
+import { OperationsReviewQueueClient } from "../../../components/operations-review-queue";
 
 export default function ListingReviewsPage() {
   return <OperationsReviewQueueClient />;

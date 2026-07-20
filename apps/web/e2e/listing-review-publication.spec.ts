@@ -218,6 +218,75 @@ test.describe("controlled listing publication", () => {
   });
 });
 
+test("review queue loads the next cursor page without duplicates and preserves its filter", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "The paginated operations table is verified in desktop Chromium.");
+  const requests: URL[] = [];
+  const item = (id: string, title: string) => ({
+    id,
+    listingId: `listing-${id}`,
+    cycleNumber: 1,
+    status: "QUEUED",
+    version: 1,
+    assignedToCurrentActor: false,
+    title: { en: title, bn: "" },
+    category: {
+      id: "cat-property-rent",
+      slug: "property-rent",
+      label: { en: "Residential property rent", bn: "à¦¬à¦¾à¦¸à¦¾ à¦­à¦¾à¦¡à¦¼à¦¾" },
+      versionId: "catver-property-rent-v1",
+    },
+    publicLocation: {
+      id: "loc-uttara",
+      label: { en: "Uttara", bn: "à¦‰à¦¤à§à¦¤à¦°à¦¾" },
+      approximate: true,
+    },
+    sellerType: "INDIVIDUAL",
+    createdAt: "2026-07-20T12:00:00.000Z",
+    updatedAt: "2026-07-20T12:00:00.000Z",
+  });
+  await page.route("**/api/v1/ops/listing-reviews?**", async (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    const status = url.searchParams.get("status");
+    const cursor = url.searchParams.get("cursor");
+    const body =
+      status === "APPROVED"
+        ? { items: [], nextCursor: null, hasMore: false }
+        : cursor
+          ? { items: [item("case-2", "Second cursor page")], nextCursor: null, hasMore: false }
+          : {
+              items: [item("case-1", "First cursor page")],
+              nextCursor: "opaque-page-2",
+              hasMore: true,
+            };
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        activeRole: "LISTING_REVIEWER",
+        testDataLabel: "Demonstration data",
+        ...body,
+      }),
+    });
+  });
+
+  await page.goto("/ops/listing-reviews");
+  await expect(page.getByText("First cursor page", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page.getByText("Second cursor page", { exact: true })).toBeVisible();
+  await expect(page.getByText("First cursor page", { exact: true })).toHaveCount(1);
+  expect(requests.at(-1)?.searchParams.get("status")).toBe("QUEUED");
+  expect(requests.at(-1)?.searchParams.get("cursor")).toBe("opaque-page-2");
+
+  await page.getByLabel("Case status").selectOption("APPROVED");
+  await expect(page.getByText("No cases match this status.", { exact: true })).toBeVisible();
+  await expect(page.getByText("First cursor page", { exact: true })).toHaveCount(0);
+  expect(requests.at(-1)?.searchParams.get("status")).toBe("APPROVED");
+  expect(requests.at(-1)?.searchParams.has("cursor")).toBe(false);
+});
+
 test("mobile seller status works and operations controls stay read-only", async ({
   page,
   browser,

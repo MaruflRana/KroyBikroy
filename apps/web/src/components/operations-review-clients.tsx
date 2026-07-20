@@ -4,137 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type {
-  ListingReviewCaseDto,
-  ListingReviewCaseStatus,
-  ListingReviewDecisionType,
-  ListingReviewQueueDto,
-} from "@kroybikroy/contracts";
+import type { ListingReviewCaseDto, ListingReviewDecisionType } from "@kroybikroy/contracts";
 
 import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
 import { signInHref } from "../lib/return-to";
 import { OperationsShell } from "./operations-shell";
 
-const statuses: (ListingReviewCaseStatus | "ALL")[] = [
-  "QUEUED",
-  "CLAIMED",
-  "IN_REVIEW",
-  "NEEDS_REVISION",
-  "APPROVED",
-  "REJECTED",
-  "CANCELLED",
-  "ALL",
-];
-
 function errorText(error: unknown): string {
   if (error instanceof PrivateApiError) return error.envelope?.error.code ?? error.message;
   return "operations.request_failed";
-}
-
-export function OperationsReviewQueueClient() {
-  const router = useRouter();
-  const [filter, setFilter] = useState<ListingReviewCaseStatus | "ALL">("QUEUED");
-  const [queue, setQueue] = useState<ListingReviewQueueDto | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const query = filter === "ALL" ? "" : `?status=${filter}`;
-    void privateApi<ListingReviewQueueDto>(`/ops/listing-reviews${query}`)
-      .then((response) => {
-        setQueue(response);
-        setError("");
-      })
-      .catch((caught: unknown) => {
-        if (caught instanceof PrivateApiError && caught.status === 401) {
-          router.replace(signInHref("en", "/ops/listing-reviews"));
-        } else setError(errorText(caught));
-      });
-  }, [filter]);
-
-  return (
-    <OperationsShell activeRole={queue?.activeRole}>
-      <section className="operations-panel">
-        <div className="operations-title-row">
-          <div>
-            <p className="step-kicker">CONTROLLED PUBLICATION</p>
-            <h1>Listing review queue</h1>
-          </div>
-          <label>
-            Case status
-            <select
-              value={filter}
-              onChange={(event) => setFilter(event.target.value as typeof filter)}
-            >
-              {statuses.map((status) => (
-                <option key={status}>{status}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {error ? (
-          <p className="form-error" role="alert">
-            Access unavailable: {error}
-          </p>
-        ) : null}
-        {!queue && !error ? <p aria-live="polite">Loading review queue…</p> : null}
-        {queue ? (
-          <div className="operations-table-wrap">
-            <table className="operations-table">
-              <thead>
-                <tr>
-                  <th>Cycle</th>
-                  <th>Listing</th>
-                  <th>Category</th>
-                  <th>Location</th>
-                  <th>Seller</th>
-                  <th>Status</th>
-                  <th>Assignment</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {queue.items.map((item) => (
-                  <tr key={item.id}>
-                    <td>{item.cycleNumber}</td>
-                    <td>
-                      <strong>{item.title.en || item.title.bn}</strong>
-                      <span>{item.listingId}</span>
-                    </td>
-                    <td>{item.category.label.en}</td>
-                    <td>{item.publicLocation.label.en}</td>
-                    <td>{item.sellerType}</td>
-                    <td>
-                      <span className={`status-pill ${item.status.toLowerCase()}`}>
-                        {item.status}
-                      </span>
-                    </td>
-                    <td>
-                      {item.assignedToCurrentActor
-                        ? "Assigned to you"
-                        : item.status === "QUEUED"
-                          ? "Unassigned"
-                          : "Other reviewer"}
-                    </td>
-                    <td>
-                      <Link
-                        className="secondary-action compact-action"
-                        href={`/ops/listing-reviews/${item.id}`}
-                      >
-                        Open exact snapshot
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {queue.items.length === 0 ? (
-              <p className="empty-queue">No cases match this status.</p>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-    </OperationsShell>
-  );
 }
 
 export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
@@ -238,7 +116,7 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
     <OperationsShell activeRole={reviewCase?.activeRole}>
       <section className="operations-panel">
         <Link className="text-action" href="/ops/listing-reviews">
-          ← Review queue
+          â† Review queue
         </Link>
         {error ? (
           <p className="form-error" role="alert">
@@ -246,7 +124,7 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
           </p>
         ) : null}
         {!reviewCase ? (
-          <p aria-live="polite">Loading exact submitted snapshot…</p>
+          <p aria-live="polite">Loading exact submitted snapshotâ€¦</p>
         ) : (
           <>
             <div className="operations-title-row">
@@ -277,11 +155,11 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                 <dl>
                   <div>
                     <dt>English title</dt>
-                    <dd>{reviewCase.snapshot.title.en || "—"}</dd>
+                    <dd>{reviewCase.snapshot.title.en || "â€”"}</dd>
                   </div>
                   <div>
                     <dt>Bangla title</dt>
-                    <dd lang="bn">{reviewCase.snapshot.title.bn || "—"}</dd>
+                    <dd lang="bn">{reviewCase.snapshot.title.bn || "â€”"}</dd>
                   </div>
                   <div>
                     <dt>Listing intent</dt>
@@ -316,9 +194,9 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                   </div>
                 </dl>
                 <h3>English description</h3>
-                <p>{reviewCase.snapshot.description.en || "—"}</p>
+                <p>{reviewCase.snapshot.description.en || "â€”"}</p>
                 <h3>Bangla description</h3>
-                <p lang="bn">{reviewCase.snapshot.description.bn || "—"}</p>
+                <p lang="bn">{reviewCase.snapshot.description.bn || "â€”"}</p>
                 <h3>Governed public attributes</h3>
                 <dl>
                   {Object.entries(reviewCase.snapshot.publicAttributes).map(([key, value]) => (
@@ -412,7 +290,7 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                       >
                         {reasons.map((reason) => (
                           <option key={`${reason.code}:${reason.version}`} value={reason.code}>
-                            {reason.code} — {reason.title.en}
+                            {reason.code} â€” {reason.title.en}
                           </option>
                         ))}
                       </select>
