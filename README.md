@@ -236,12 +236,15 @@ docker compose exec -T postgres dropdb --force -U kroybikroy kroybikroy_slice31_
 The upgrade verification checks out the exact pre-hardening head into a detached disposable worktree, migrates and seeds that database there, creates reviewed-publication/revision/rejection/pending-outbox representatives with the pre-hardening API suite, and then applies the current migrations:
 
 ```powershell
-$legacyRoot = Join-Path (Split-Path (Get-Location) -Parent) "KroyBikroy-slice31-upgrade"
+$legacyRoot = Join-Path (Split-Path (Get-Location) -Parent) "KroyBikroy-slice31-upgrade-exact"
 git worktree add --detach $legacyRoot d168ef006f877978b6fcfc9b37b831973ee006e6
-New-Item -ItemType Junction -Path (Join-Path $legacyRoot "node_modules") -Target (Join-Path (Get-Location) "node_modules")
 $env:DATABASE_URL = "postgresql://kroybikroy:kroybikroy_dev@localhost:55432/kroybikroy_slice31_upgrade?schema=public"
+$env:NEXT_PUBLIC_API_URL = "http://localhost:4000/api/v1"
+$env:REDIS_URL = "redis://localhost:6379"
 docker compose exec -T postgres createdb -U kroybikroy kroybikroy_slice31_upgrade
 Push-Location $legacyRoot
+$env:CI = "true"
+pnpm install --offline --frozen-lockfile
 pnpm db:generate
 pnpm db:migrate
 pnpm db:seed
@@ -251,7 +254,10 @@ pnpm db:generate
 pnpm db:migrate
 pnpm db:seed:verify
 docker compose exec -T postgres dropdb --force -U kroybikroy kroybikroy_slice31_upgrade
-git worktree remove $legacyRoot
+git worktree remove --force $legacyRoot
+if (Test-Path -LiteralPath $legacyRoot) {
+  [System.IO.Directory]::Delete("\\?\$legacyRoot", $true)
+}
 ```
 
 Run cleanup commands from the repository root and only after confirming that the disposable database and worktree names match the commands above.

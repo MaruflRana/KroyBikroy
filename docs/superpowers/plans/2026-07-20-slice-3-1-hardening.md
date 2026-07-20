@@ -18,6 +18,13 @@
 - Use no new dependency: the cursor is versioned JSON encoded with Node `Buffer`, validated structurally, and opaque to clients.
 - Do not force-push, create another PR, merge PR #2, or start the next slice.
 
+## Execution record
+
+- Red commit `f5c9ddf` captured the expected projection-field, missing cursor module, missing binding schema/migration, queue-envelope, and mutable-public-detail failures before implementation.
+- Exact PostgreSQL binding regressions were integrated into the existing real-database `listing-review-api.test.ts` harness instead of creating a second overlapping fixture file. The clean and upgrade migration procedures were executed directly from the documented PowerShell commands instead of retaining a one-use script.
+- Clean path: all 8 migrations applied from zero; seed and preservation checks passed; counts were 8 categories, 15 locations, 8 listings, and 8 projections, with zero invalid seeded projection bindings.
+- Upgrade path: exact head `d168ef006f877978b6fcfc9b37b831973ee006e6` applied 7 migrations and its original 20-test review suite created representative data. Before/after counts stayed 29 listings, 66 versions, 21 cases, 5 decisions, and 10 projections. The hardening migration produced one bound user publication and zero invalid case, decision, resulting-version, publication, eligible-projection, or snapshot-content relationships. Seed preservation and 36 post-upgrade focused tests passed. Both temporary databases and worktrees were removed.
+
 ---
 
 ### Task 1: Expose publication drift and exact-binding gaps
