@@ -12,6 +12,16 @@ import {
   Res,
   UseGuards,
 } from "@nestjs/common";
+import {
+  ApiBody,
+  ApiCookieAuth,
+  ApiCreatedResponse,
+  ApiHeader,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from "@nestjs/swagger";
 import type { Response } from "express";
 
 import { sessionCookieOptions } from "@kroybikroy/domain";
@@ -22,15 +32,48 @@ import { CsrfGuard } from "./csrf.guard.js";
 import { CSRF_COOKIE, SESSION_COOKIE, SessionGuard } from "./session.guard.js";
 
 @Controller("auth")
+@ApiTags("authentication")
 export class AuthController {
   constructor(@Inject(AuthService) private readonly authService: AuthService) {}
 
   @Post("otp/challenges")
+  @ApiBody({
+    schema: {
+      type: "object",
+      required: ["phone"],
+      additionalProperties: false,
+      properties: { phone: { type: "string", example: "01700000000" } },
+    },
+  })
+  @ApiCreatedResponse({
+    description: "A short-lived challenge was created without returning its secret value.",
+    schema: {
+      type: "object",
+      required: ["challengeId", "expiresAt", "retryAfterSeconds"],
+      properties: {
+        challengeId: { type: "string", format: "uuid" },
+        expiresAt: { type: "string", format: "date-time" },
+        retryAfterSeconds: { type: "integer" },
+      },
+    },
+  })
   requestChallenge(@Body() body: { phone?: unknown }) {
     return this.authService.requestChallenge(body.phone);
   }
 
   @Post("otp/verifications")
+  @ApiBody({
+    schema: {
+      type: "object",
+      required: ["challengeId", "code"],
+      additionalProperties: false,
+      properties: {
+        challengeId: { type: "string", format: "uuid" },
+        code: { type: "string", minLength: 6, maxLength: 10 },
+      },
+    },
+  })
+  @ApiCreatedResponse({ description: "Verification succeeded and secure cookies were issued." })
   async verifyChallenge(
     @Body() body: { challengeId?: unknown; code?: unknown },
     @Res({ passthrough: true }) response: Response,
@@ -53,12 +96,19 @@ export class AuthController {
   }
 
   @Get("me")
+  @ApiCookieAuth("kb_session")
+  @ApiOkResponse({ description: "Current privacy-safe account and session summary." })
+  @ApiUnauthorizedResponse({ description: "The session is missing, expired, or revoked." })
   @UseGuards(SessionGuard)
   me(@Req() request: AuthenticatedRequest) {
     return this.authService.me(request.auth);
   }
 
   @Post("logout")
+  @ApiCookieAuth("kb_session")
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
+  @ApiNoContentResponse({ description: "The current server-side session was revoked." })
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(SessionGuard, CsrfGuard)
   async logout(
@@ -71,12 +121,18 @@ export class AuthController {
   }
 
   @Get("sessions")
+  @ApiCookieAuth("kb_session")
+  @ApiOkResponse({ description: "Active, non-secret session metadata." })
   @UseGuards(SessionGuard)
   sessions(@Req() request: AuthenticatedRequest) {
     return this.authService.sessions(request.auth.user.id);
   }
 
   @Delete("sessions/:sessionId")
+  @ApiCookieAuth("kb_session")
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
+  @ApiNoContentResponse({ description: "The selected server-side session was revoked." })
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(SessionGuard, CsrfGuard)
   async revokeSession(

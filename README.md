@@ -74,7 +74,7 @@ pnpm test:architecture
 pnpm exec playwright install chromium
 ```
 
-`pnpm db:seed` is deterministic and refuses to run when `NODE_ENV=production`.
+`pnpm db:seed` is deterministic, upserts only stable demonstration fixtures, preserves unrelated data, and refuses to run when `NODE_ENV=production`. `pnpm db:seed:verify` exercises that preservation guarantee with a temporary sentinel account.
 
 ## Public routes
 
@@ -108,7 +108,7 @@ All public JSON endpoints are under `/api/v1`:
 - `GET /search?q=...&category=...&location=...&sort=...`
 - `GET /listings/:slug`
 
-Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected server details are logged locally but not returned to public clients.
+Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures log only the safe exception class; exception messages and request secrets are neither logged nor returned to clients.
 
 ## Demonstration coverage
 
@@ -175,7 +175,7 @@ Draft creation and submission require an `Idempotency-Key` header. Draft updates
 
 ## Database lifecycle
 
-The published initial migration is unchanged. Apply the additive Slice 2 migrations and rebuild deterministic synthetic data with:
+The published initial migration is unchanged. Apply the additive Slice 2 migrations and upsert deterministic synthetic data with:
 
 ```powershell
 pnpm install
@@ -185,7 +185,7 @@ pnpm db:migrate
 pnpm db:seed
 ```
 
-The seed retains the original eight `PUBLISHED` public records and adds three credential-free synthetic account paths plus one synthetic organisation. Acceptance credentials always come from the local environment, never the seed.
+The seed retains the original eight `PUBLISHED` public records and adds three credential-free synthetic account paths plus one synthetic organisation. Re-running it never deletes unrelated accounts, drafts, history, audit records, or outbox data. Acceptance credentials always come from the local environment, never the seed.
 
 ## Security and lifecycle guarantees
 

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Inject, Param, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { ApiBody, ApiCookieAuth, ApiHeader, ApiOkResponse, ApiTags } from "@nestjs/swagger";
 
 import { type AuthenticatedRequest } from "../auth/auth.types.js";
 import { CsrfGuard } from "../auth/csrf.guard.js";
@@ -6,34 +7,67 @@ import { SessionGuard } from "../auth/session.guard.js";
 import { AccountService } from "./account.service.js";
 
 @Controller()
+@ApiTags("account")
+@ApiCookieAuth("kb_session")
 export class AccountController {
   constructor(@Inject(AccountService) private readonly accountService: AccountService) {}
 
   @Get("account")
+  @ApiOkResponse({ description: "Current privacy-safe account summary." })
   @UseGuards(SessionGuard)
   getAccount(@Req() request: AuthenticatedRequest) {
     return this.accountService.get(request.auth.user.id);
   }
 
   @Patch("account")
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
+  @ApiBody({
+    schema: {
+      type: "object",
+      required: ["displayName", "preferredLocale", "accountPath"],
+      additionalProperties: false,
+      properties: {
+        displayName: { type: "string", minLength: 2, maxLength: 80 },
+        preferredLocale: { type: "string", enum: ["EN", "BN"] },
+        accountPath: {
+          type: "string",
+          enum: ["INDIVIDUAL", "INDIVIDUAL_SELLER", "PROFESSIONAL"],
+        },
+      },
+    },
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   updateAccount(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
     return this.accountService.update(request.auth.user.id, body);
   }
 
   @Get("organizations")
+  @ApiOkResponse({ description: "Active organization memberships only." })
   @UseGuards(SessionGuard)
   organizations(@Req() request: AuthenticatedRequest) {
     return this.accountService.organizations(request.auth.user.id);
   }
 
   @Post("organizations")
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
+  @ApiBody({
+    schema: {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: { name: { type: "string", minLength: 2, maxLength: 100 } },
+    },
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   createOrganization(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
     return this.accountService.createOrganization(request.auth.user.id, body);
   }
 
   @Post("organizations/:organizationId/select")
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
   @UseGuards(SessionGuard, CsrfGuard)
   selectOrganization(
     @Req() request: AuthenticatedRequest,

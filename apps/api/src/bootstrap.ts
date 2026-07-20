@@ -15,6 +15,7 @@ export function configureApp(app: INestApplication): void {
     .setTitle("KroyBikroy public marketplace API")
     .setDescription("REST/JSON public discovery API. All included records are demonstration data.")
     .setVersion("0.1.0")
+    .addCookieAuth("kb_session")
     .build();
   SwaggerModule.setup("api/docs", app, SwaggerModule.createDocument(app, config));
 }
