@@ -176,7 +176,7 @@ All endpoints remain under `/api/v1`. Public endpoints are unchanged. The privat
 - `GET /seller/listings`
 - `GET /seller/listings/:id`
 - `GET /seller/listings/:id/review-history`
-- `GET /ops/listing-reviews`
+- `GET /ops/listing-reviews?status=...&limit=...&cursor=...`
 - `GET /ops/listing-reviews/:caseId`
 - `POST /ops/listing-reviews/:caseId/claim`
 - `POST /ops/listing-reviews/:caseId/release`
@@ -212,6 +212,50 @@ pnpm db:seed
 
 The seed retains the original eight `PUBLISHED` public records, the Slice 2 account and organisation fixtures, and adds the two operational accounts plus nine governed review reasons. Re-running it never deletes unrelated accounts, drafts, review cases, decisions, listing versions, audit records, outbox events, or projections. Acceptance credentials always come from the local environment, never the seed.
 
+### Slice 3.1 hardening contract
+
+For a reviewed user-created listing, the immutable approved `SUBMISSION` snapshot is the public source of truth. The approval transaction binds the listing to the exact submission, decision, resulting approval version, and numeric projection version. The publication worker resolves that exact tuple, validates the allowlisted snapshot fields, and writes the complete public representation to `ListingSearchDocument`. Public search reads only that document. Public detail additionally requires authoritative `PUBLISHED` state and an exact match between the document and the listing's publication binding. Missing, invalid, or mismatched bindings fail closed and remain retryable at the worker boundary. The eight seeded public listings keep their existing version-based compatibility path.
+
+PostgreSQL enforces the same-listing relationships with composite foreign keys: a case and its submission version, a decision and its case/submission pair, a decision and any resulting version, the listing's publication tuple, and the public projection's current tuple. One case per submission and one cycle number per listing remain unique. These constraints are implemented in `20260720183000_slice_3_1_publication_bindings`; the earlier Slice 3 migrations are unchanged. Some overlapping composite foreign keys cannot be represented faithfully alongside the existing Prisma relations, so the reviewed SQL and `prisma/schema.test.ts` are the drift authority for those constraints.
+
+The operations queue uses descending `createdAt`, then descending stable case ID. `limit` defaults to `25`, accepts `1` through `100`, and values outside that range return the normal validation-error envelope. `cursor` is an opaque, versioned keyset cursor that includes the active status filter; malformed cursors and filter reuse return stable errors. Responses contain `items`, `nextCursor` (or `null`), and `hasMore`, in addition to the existing role and demonstration-data label. The operations UI loads the first page, appends the next page without duplicate rows, preserves the active filter, and exposes native keyboard-accessible loading controls. Mobile operations remains read-only.
+
+The hardening deliberately extracted only the publication-snapshot resolver, public projection mapper boundary, review queue cursor/query service, and operations queue/table/pagination components. `listing-drafts.service.ts`, the review-decision transaction, and `posting-clients.tsx` remain intact because their current transactional or stateful flows are cohesive; splitting them in this pass would increase coordination surface without reducing a demonstrated maintenance risk.
+
+The clean-install verification uses these exact PowerShell commands with a disposable local database:
+
+```powershell
+$env:DATABASE_URL = "postgresql://kroybikroy:kroybikroy_dev@localhost:55432/kroybikroy_slice31_clean?schema=public"
+docker compose exec -T postgres createdb -U kroybikroy kroybikroy_slice31_clean
+pnpm db:migrate
+pnpm db:seed
+pnpm db:seed:verify
+docker compose exec -T postgres dropdb --force -U kroybikroy kroybikroy_slice31_clean
+```
+
+The upgrade verification checks out the exact pre-hardening head into a detached disposable worktree, migrates and seeds that database there, creates reviewed-publication/revision/rejection/pending-outbox representatives with the pre-hardening API suite, and then applies the current migrations:
+
+```powershell
+$legacyRoot = Join-Path (Split-Path (Get-Location) -Parent) "KroyBikroy-slice31-upgrade"
+git worktree add --detach $legacyRoot d168ef006f877978b6fcfc9b37b831973ee006e6
+New-Item -ItemType Junction -Path (Join-Path $legacyRoot "node_modules") -Target (Join-Path (Get-Location) "node_modules")
+$env:DATABASE_URL = "postgresql://kroybikroy:kroybikroy_dev@localhost:55432/kroybikroy_slice31_upgrade?schema=public"
+docker compose exec -T postgres createdb -U kroybikroy kroybikroy_slice31_upgrade
+Push-Location $legacyRoot
+pnpm db:generate
+pnpm db:migrate
+pnpm db:seed
+pnpm exec vitest run apps/api/test/listing-review-api.test.ts
+Pop-Location
+pnpm db:generate
+pnpm db:migrate
+pnpm db:seed:verify
+docker compose exec -T postgres dropdb --force -U kroybikroy kroybikroy_slice31_upgrade
+git worktree remove $legacyRoot
+```
+
+Run cleanup commands from the repository root and only after confirming that the disposable database and worktree names match the commands above.
+
 ## Security and lifecycle guarantees
 
 - Bangladesh phones are normalized on the server; OTP challenges are hashed, short-lived, single-use, attempt-limited, and resend-limited.
@@ -225,7 +269,7 @@ The seed retains the original eight `PUBLISHED` public records, the Slice 2 acco
 - Case claims use an optimistic compare-and-set. Only the assigned active reviewer can start or decide; reviewers cannot act on their own individual listing or an organisation listing where they hold membership.
 - Decisions are append-only and select an active, outcome-matching governed reason. Seller history omits reviewer identity and restricted internal notes.
 - Approval is the only path to `PUBLISHED`. Seller endpoints accept no lifecycle status and can never publish directly.
-- The approval transaction emits `listing.published.v1`; the worker creates the public-safe search projection from the exact reviewed submission snapshot. Public search and detail remain unavailable until that projection succeeds.
+- The approval transaction emits `listing.published.v1`; the worker creates the public-safe search projection from the exact reviewed submission snapshot and binding. Public search and detail remain unavailable until that exact current projection succeeds.
 - Every non-public state is excluded from public search. A stale projection is removed when the authoritative state or active public references are no longer eligible.
 
 ## Intentional Slice 3 exclusions

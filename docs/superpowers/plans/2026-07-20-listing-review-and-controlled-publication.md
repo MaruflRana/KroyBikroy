@@ -37,6 +37,8 @@
 - `apps/web/src/components/seller-review-status.tsx` owns seller status/history presentation; `posting-clients.tsx` integrates the permitted edit/preview/resubmit actions.
 - `apps/api/test/listing-review-api.test.ts`, `apps/api/test/listing-submission-review.test.ts`, `apps/worker/src/listing-publication.projection.test.ts`, and `apps/web/e2e/listing-review-publication.spec.ts` own focused Slice 3 acceptance coverage.
 
+Slice 3.1 hardening adds an exact persisted publication tuple, composite database constraints, and snapshot-complete projections. It isolates `publication-snapshot.resolver.ts`, `review-queue-cursor.ts`, `review-queue.service.ts`, and the operations queue/table/pagination components. Review queue traversal is keyset-based in `createdAt DESC, id DESC` order with a filter-bound opaque cursor, default limit 25, and maximum limit 100. This amendment does not change the original product scope or exclusions.
+
 ### Task 1: Pure review domain and transport contracts
 
 **Files:**

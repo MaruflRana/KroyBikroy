@@ -35,3 +35,13 @@ The worker claims the outbox event with the existing attempt-count fence, revali
 - Reviewer-authored public explanation: bypasses governed bilingual policy wording.
 - Synchronous projection during approval: couples HTTP success to search infrastructure and weakens retry/fencing behavior.
 - Reusing account path or organisation role for operations access: conflates marketplace participation with internal authority.
+
+## Slice 3.1 hardening amendment
+
+The publication boundary is now explicit in persisted data. `Listing` records the exact approved submission, approval decision, resulting approval version, and numeric public-projection version. `ListingSearchDocument` stores the complete allowlisted public representation plus the same binding. User-created public detail and search require the authoritative listing to be `PUBLISHED` and the projection binding to match exactly; seeded listings retain their version-based compatibility path. Mutable current listing content is never used to reconstruct an approved user-created public DTO.
+
+An additive migration enforces exact same-listing binding with composite keys and foreign keys across case/submission, decision/case/submission, decision/resulting version, publication binding, and projection binding. Immutable review-history deletions use `RESTRICT`. Existing single-column relations stay in place for Prisma navigation; the overlapping reviewed SQL constraints and schema tests are authoritative where Prisma cannot express the full set without ambiguous shared relation fields.
+
+The operations review queue uses opaque keyset pagination ordered by `createdAt DESC, id DESC`. Cursors are versioned and include the status-filter context. The default limit is 25 and the maximum is 100. Authorization is checked before cursor parsing or query execution. The response adds `nextCursor` and `hasMore`, and the operations UI appends unique rows while preserving the active filter.
+
+The hardening extracted a publication-snapshot resolver, review-queue cursor/query service, and queue table/pagination components. The review-decision transaction remains one service because its compare-and-set, immutable writes, publication binding, outbox, audit, and idempotency record must remain visibly atomic. The draft and posting clients were also left intact because no bounded split reduced a demonstrated risk in this pass.
