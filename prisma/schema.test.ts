@@ -5,6 +5,20 @@ import { describe, expect, it } from "vitest";
 
 describe("Prisma marketplace schema", () => {
   const schemaPath = join(process.cwd(), "prisma", "schema.prisma");
+  const reviewMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260720074500_review_fixes",
+    "migration.sql",
+  );
+  const localizationMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260720081500_localize_category_schemas",
+    "migration.sql",
+  );
 
   it("uses typed common listing fields and governed JSON attributes", () => {
     const schema = readFileSync(schemaPath, "utf8");
@@ -39,5 +53,39 @@ describe("Prisma marketplace schema", () => {
     expect(searchDocument).not.toMatch(/exact|private|evidence|internalNote|phone|identifier/iu);
     expect(searchDocument).toContain("testDataClass");
     expect(searchDocument).toContain("normalizedTerms");
+  });
+
+  it("pins immutable listing versions to one governed category version", () => {
+    const schema = readFileSync(schemaPath, "utf8");
+    const listingVersion = schema.match(/model ListingVersion \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+
+    expect(listingVersion).toBeDefined();
+    expect(listingVersion).toMatch(
+      /categoryVersion\s+CategoryVersion\s+@relation\(fields: \[categoryVersionId\], references: \[id\], onDelete: Restrict\)/u,
+    );
+    expect(listingVersion).toContain("@@unique([listingId, version])");
+  });
+
+  it("corrects upgraded schemas, listing modes, and outbox recovery indexes", () => {
+    const migration = readFileSync(reviewMigrationPath, "utf8");
+
+    expect(migration).toMatch(/UPDATE "CategoryVersion"/u);
+    expect(migration).toMatch(/publicAttributeSchema/u);
+    expect(migration).toMatch(/UPDATE "Listing"/u);
+    expect(migration).toMatch(/supportedModes/u);
+    expect(migration).toMatch(/ListingVersion_categoryVersionId_fkey/u);
+    expect(migration).toMatch(/ListingVersion_listingId_version_key/u);
+    expect(migration).toMatch(/OutboxEvent_status_updatedAt_idx/u);
+  });
+
+  it("completes the bilingual typed schema contract for upgraded categories", () => {
+    const migration = readFileSync(localizationMigrationPath, "utf8");
+
+    expect(migration).toMatch(/LocalizedCategorySchema/u);
+    expect(migration).toMatch(/allowedValueLabels/u);
+    expect(migration).toMatch(/propertyType/u);
+    expect(migration).toMatch(/'enum'/u);
+    expect(migration).toMatch(/'bn'/u);
   });
 });

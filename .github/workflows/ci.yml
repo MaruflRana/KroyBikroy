@@ -47,9 +47,11 @@ jobs:
           echo "AUTH_OTP_HASH_SECRET=$otp_secret" >> "$GITHUB_ENV"
       - run: pnpm db:migrate
       - run: pnpm db:seed
+      - run: pnpm db:seed:verify
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm format:check
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
       - run: pnpm build

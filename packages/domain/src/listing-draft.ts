@@ -1,4 +1,4 @@
-export type PublicAttributeType = "string" | "number" | "boolean";
+export type PublicAttributeType = "string" | "enum" | "number" | "boolean";
 
 export interface PublicAttributeField {
   id: string;
@@ -7,6 +7,9 @@ export interface PublicAttributeField {
   public: true;
   label: { en: string; bn: string };
   allowedValues?: string[];
+  allowedValueLabels?: Record<string, { en: string; bn: string }>;
+  minLength?: number;
+  maxLength?: number;
   minimum?: number;
   maximum?: number;
 }
@@ -33,16 +36,28 @@ function schemaError(): never {
   throw new Error("Invalid category attribute schema");
 }
 
+const reservedFieldIds = new Set(["__proto__", "prototype", "constructor"]);
+
 export function parsePublicAttributeSchema(input: unknown): PublicAttributeSchema {
   if (!isRecord(input) || input.version !== 1 || !Array.isArray(input.fields)) schemaError();
 
   const ids = new Set<string>();
   const fields = input.fields.map((value) => {
     if (!isRecord(value)) schemaError();
-    if (typeof value.id !== "string" || !/^[a-z][A-Za-z0-9]{1,63}$/u.test(value.id)) schemaError();
+    if (
+      typeof value.id !== "string" ||
+      !/^[a-z][A-Za-z0-9]{1,63}$/u.test(value.id) ||
+      reservedFieldIds.has(value.id)
+    )
+      schemaError();
     if (ids.has(value.id)) schemaError();
     ids.add(value.id);
-    if (value.type !== "string" && value.type !== "number" && value.type !== "boolean") {
+    if (
+      value.type !== "string" &&
+      value.type !== "enum" &&
+      value.type !== "number" &&
+      value.type !== "boolean"
+    ) {
       schemaError();
     }
     if (typeof value.required !== "boolean" || value.public !== true) schemaError();
@@ -57,11 +72,65 @@ export function parsePublicAttributeSchema(input: unknown): PublicAttributeSchem
     }
     if (
       value.allowedValues !== undefined &&
-      (value.type !== "string" ||
+      ((value.type !== "string" && value.type !== "enum") ||
         !Array.isArray(value.allowedValues) ||
         value.allowedValues.length === 0 ||
-        value.allowedValues.some((item) => typeof item !== "string"))
+        value.allowedValues.length > 100 ||
+        value.allowedValues.some(
+          (item) => typeof item !== "string" || item.length === 0 || item.length > 200,
+        ))
     ) {
+      schemaError();
+    }
+    const allowedValues =
+      value.allowedValues === undefined
+        ? undefined
+        : value.allowedValues.map((item) => {
+            if (typeof item !== "string") return schemaError();
+            return item;
+          });
+    if (value.type === "enum" && allowedValues === undefined) schemaError();
+    if (value.allowedValueLabels !== undefined) {
+      if (allowedValues === undefined || !isRecord(value.allowedValueLabels)) schemaError();
+      const labelKeys = Object.keys(value.allowedValueLabels);
+      if (
+        labelKeys.length !== allowedValues.length ||
+        allowedValues.some((allowedValue) => {
+          const label = (value.allowedValueLabels as Record<string, unknown>)[allowedValue];
+          return (
+            !isRecord(label) ||
+            typeof label.en !== "string" ||
+            label.en.trim().length === 0 ||
+            typeof label.bn !== "string" ||
+            label.bn.trim().length === 0
+          );
+        })
+      )
+        schemaError();
+    }
+    const minLength = value.minLength;
+    const maxLength = value.maxLength;
+    if (
+      minLength !== undefined &&
+      (value.type !== "string" ||
+        typeof minLength !== "number" ||
+        !Number.isInteger(minLength) ||
+        minLength < 0 ||
+        minLength > 5_000)
+    ) {
+      schemaError();
+    }
+    if (
+      maxLength !== undefined &&
+      (value.type !== "string" ||
+        typeof maxLength !== "number" ||
+        !Number.isInteger(maxLength) ||
+        maxLength < 1 ||
+        maxLength > 5_000)
+    ) {
+      schemaError();
+    }
+    if (typeof minLength === "number" && typeof maxLength === "number" && minLength > maxLength) {
       schemaError();
     }
     if (
@@ -88,15 +157,32 @@ export function parsePublicAttributeSchema(input: unknown): PublicAttributeSchem
       schemaError();
     }
 
+    const allowedValueLabels =
+      value.allowedValueLabels === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(value.allowedValueLabels).map(([key, label]) => {
+              if (
+                !isRecord(label) ||
+                typeof label.en !== "string" ||
+                typeof label.bn !== "string"
+              ) {
+                return schemaError();
+              }
+              return [key, { en: label.en.trim(), bn: label.bn.trim() }];
+            }),
+          );
+
     return {
       id: value.id,
       type: value.type,
       required: value.required,
       public: true as const,
       label: { en: value.label.en.trim(), bn: value.label.bn.trim() },
-      ...(value.allowedValues === undefined
-        ? {}
-        : { allowedValues: [...new Set(value.allowedValues)] as string[] }),
+      ...(allowedValues === undefined ? {} : { allowedValues: [...new Set(allowedValues)] }),
+      ...(allowedValueLabels === undefined ? {} : { allowedValueLabels }),
+      ...(minLength === undefined ? {} : { minLength }),
+      ...(maxLength === undefined ? {} : { maxLength }),
       ...(value.minimum === undefined ? {} : { minimum: value.minimum }),
       ...(value.maximum === undefined ? {} : { maximum: value.maximum }),
     } satisfies PublicAttributeField;
@@ -129,12 +215,29 @@ export function validatePublicAttributes(
       }
       continue;
     }
-    if (typeof value !== field.type) {
+    const expectedType = field.type === "enum" ? "string" : field.type;
+    if (typeof value !== expectedType) {
       fieldErrors.push({ fieldId: field.id, code: "type" });
       continue;
     }
     if (typeof value === "string" && field.allowedValues && !field.allowedValues.includes(value)) {
       fieldErrors.push({ fieldId: field.id, code: "allowed_value" });
+      continue;
+    }
+    if (
+      typeof value === "string" &&
+      field.minLength !== undefined &&
+      value.length < field.minLength
+    ) {
+      fieldErrors.push({ fieldId: field.id, code: "min_length" });
+      continue;
+    }
+    if (
+      typeof value === "string" &&
+      field.maxLength !== undefined &&
+      value.length > field.maxLength
+    ) {
+      fieldErrors.push({ fieldId: field.id, code: "max_length" });
       continue;
     }
     if (typeof value === "number" && field.minimum !== undefined && value < field.minimum) {

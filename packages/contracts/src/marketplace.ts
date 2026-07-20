@@ -103,11 +103,14 @@ export interface ApiErrorEnvelope {
 
 export interface CategoryAttributeFieldDto {
   id: string;
-  type: "string" | "number" | "boolean";
+  type: "string" | "enum" | "number" | "boolean";
   required: boolean;
   public: true;
   label: LocalizedText;
   allowedValues?: string[];
+  allowedValueLabels?: Record<string, LocalizedText>;
+  minLength?: number;
+  maxLength?: number;
   minimum?: number;
   maximum?: number;
 }

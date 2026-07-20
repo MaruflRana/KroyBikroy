@@ -237,6 +237,7 @@ model CategoryVersion {
   effectiveAt           DateTime
   filters               CategoryFilterDefinition[]
   listings              Listing[]
+  listingVersions       ListingVersion[]
   searchDocuments       ListingSearchDocument[]
   createdAt             DateTime                   @default(now())
 
@@ -366,12 +367,13 @@ model ListingVersion {
   version           Int
   kind              ListingVersionKind
   categoryVersionId String
+  categoryVersion   CategoryVersion    @relation(fields: [categoryVersionId], references: [id], onDelete: Restrict)
   snapshot          Json
   createdByUserId   String
   createdByUser     UserAccount        @relation("ListingVersionActor", fields: [createdByUserId], references: [id], onDelete: Restrict)
   createdAt         DateTime           @default(now())
 
-  @@unique([listingId, version, kind])
+  @@unique([listingId, version])
   @@index([listingId, createdAt])
 }
 
@@ -427,6 +429,7 @@ model OutboxEvent {
 
   @@unique([aggregateId, eventType])
   @@index([status, availableAt])
+  @@index([status, updatedAt])
 }
 
 model ListingSearchDocument {

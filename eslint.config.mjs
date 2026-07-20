@@ -43,6 +43,7 @@ export default tseslint.config(
       "**/*.spec.ts",
       "apps/web/e2e/**/*.ts",
       "prisma/**/*.ts",
+      "scripts/**/*.ts",
     ],
     ...tseslint.configs.disableTypeChecked,
   },

@@ -70,4 +70,67 @@ describe("category public attribute schemas", () => {
       }),
     ).toThrow(/category attribute schema/iu);
   });
+
+  it.each(["__proto__", "prototype", "constructor"])(
+    "rejects prototype-pollution field id %s",
+    (id) => {
+      expect(() =>
+        parsePublicAttributeSchema({
+          version: 1,
+          fields: [
+            {
+              id,
+              type: "string",
+              required: false,
+              public: true,
+              label: { en: "Unsafe", bn: "Unsafe" },
+            },
+          ],
+        }),
+      ).toThrow(/category attribute schema/iu);
+    },
+  );
+
+  it("supports explicit enums and bounded strings", () => {
+    const bounded = parsePublicAttributeSchema({
+      version: 1,
+      fields: [
+        {
+          id: "condition",
+          type: "enum",
+          required: true,
+          public: true,
+          label: { en: "Condition", bn: "Condition" },
+          allowedValues: ["New", "Used"],
+          allowedValueLabels: {
+            New: { en: "New", bn: "নতুন" },
+            Used: { en: "Used", bn: "ব্যবহৃত" },
+          },
+        },
+        {
+          id: "model",
+          type: "string",
+          required: true,
+          public: true,
+          label: { en: "Model", bn: "Model" },
+          minLength: 2,
+          maxLength: 20,
+        },
+      ],
+    });
+
+    expect(validatePublicAttributes(bounded, { condition: "Used", model: "S24" })).toEqual({
+      condition: "Used",
+      model: "S24",
+    });
+    expect(() => validatePublicAttributes(bounded, { condition: "Broken", model: "S24" })).toThrow(
+      DraftValidationError,
+    );
+    expect(() => validatePublicAttributes(bounded, { condition: "Used", model: "x" })).toThrow(
+      DraftValidationError,
+    );
+    expect(() =>
+      validatePublicAttributes(bounded, { condition: "Used", model: { nested: true } }),
+    ).toThrow(DraftValidationError);
+  });
 });
