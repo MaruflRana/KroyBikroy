@@ -67,11 +67,10 @@ describe("Prisma marketplace schema", () => {
     expect(listingVersion).toContain("@@unique([listingId, version])");
   });
 
-  it("corrects upgraded schemas, listing modes, and outbox recovery indexes", () => {
+  it("corrects upgraded listing modes and recovery constraints without rewriting schemas", () => {
     const migration = readFileSync(reviewMigrationPath, "utf8");
 
-    expect(migration).toMatch(/UPDATE "CategoryVersion"/u);
-    expect(migration).toMatch(/publicAttributeSchema/u);
+    expect(migration).not.toMatch(/UPDATE "CategoryVersion"/u);
     expect(migration).toMatch(/UPDATE "Listing"/u);
     expect(migration).toMatch(/supportedModes/u);
     expect(migration).toMatch(/ListingVersion_categoryVersionId_fkey/u);
@@ -83,6 +82,8 @@ describe("Prisma marketplace schema", () => {
     const migration = readFileSync(localizationMigrationPath, "utf8");
 
     expect(migration).toMatch(/LocalizedCategorySchema/u);
+    expect(migration).toMatch(/INSERT INTO "CategoryVersion"/u);
+    expect(migration).not.toMatch(/UPDATE "CategoryVersion"/u);
     expect(migration).toMatch(/allowedValueLabels/u);
     expect(migration).toMatch(/propertyType/u);
     expect(migration).toMatch(/'enum'/u);

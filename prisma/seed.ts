@@ -111,6 +111,14 @@ function formalizeAttributeSchema(category: (typeof categorySeeds)[number]): Pri
   };
 }
 
+function governedVersionId(category: (typeof categorySeeds)[number]): string {
+  return `${category.versionId}-governed-v2`;
+}
+
+function governedFilterId(filterId: string): string {
+  return `${filterId}-governed-v2`;
+}
+
 async function seedCategories(): Promise<void> {
   for (const category of categorySeeds) {
     await prisma.category.upsert({
@@ -137,23 +145,37 @@ async function seedCategories(): Promise<void> {
         update: { ...alias, categoryId: category.id, active: true },
       });
     }
-    const versionData = {
+    const commonVersionData = {
       categoryId: category.id,
-      version: 1,
       labelEn: category.labelEn,
       labelBn: category.labelBn,
       descriptionEn: category.descriptionEn,
       descriptionBn: category.descriptionBn,
       supportedModes: category.supportedModes,
       riskTier: category.riskTier,
-      publicAttributeSchema: formalizeAttributeSchema(category),
       active: true,
       effectiveAt: EFFECTIVE_AT,
     };
     await prisma.categoryVersion.upsert({
       where: { id: category.versionId },
-      create: { id: category.versionId, ...versionData },
-      update: versionData,
+      create: {
+        id: category.versionId,
+        ...commonVersionData,
+        version: 1,
+        publicAttributeSchema: category.publicAttributeSchema as Prisma.InputJsonValue,
+      },
+      update: {},
+    });
+    const versionId = governedVersionId(category);
+    await prisma.categoryVersion.upsert({
+      where: { id: versionId },
+      create: {
+        id: versionId,
+        ...commonVersionData,
+        version: 2,
+        publicAttributeSchema: formalizeAttributeSchema(category),
+      },
+      update: {},
     });
     for (const filter of category.filters) {
       const allowedValues =
@@ -161,7 +183,6 @@ async function seedCategories(): Promise<void> {
           ? Prisma.JsonNull
           : (filter.allowedValues satisfies Prisma.InputJsonValue);
       const filterData = {
-        categoryVersionId: category.versionId,
         fieldId: filter.fieldId,
         labelEn: filter.labelEn,
         labelBn: filter.labelBn,
@@ -172,8 +193,14 @@ async function seedCategories(): Promise<void> {
       };
       await prisma.categoryFilterDefinition.upsert({
         where: { id: filter.id },
-        create: { id: filter.id, ...filterData },
-        update: filterData,
+        create: { id: filter.id, ...filterData, categoryVersionId: category.versionId },
+        update: {},
+      });
+      const versionedFilterId = governedFilterId(filter.id);
+      await prisma.categoryFilterDefinition.upsert({
+        where: { id: versionedFilterId },
+        create: { id: versionedFilterId, ...filterData, categoryVersionId: versionId },
+        update: {},
       });
     }
   }
