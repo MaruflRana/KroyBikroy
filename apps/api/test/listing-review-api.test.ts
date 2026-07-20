@@ -641,6 +641,47 @@ describe("operations listing review API", () => {
     );
   });
 
+  it("rolls back approval atomically when the immutable publication version cannot be created", async () => {
+    const review = await startReview(419, 420);
+    const listingBefore = await prisma.listing.findUniqueOrThrow({
+      where: { id: review.listingId },
+    });
+    await prisma.listingVersion.update({
+      where: { id: review.reviewCase.submissionVersionId },
+      data: { snapshot: "invalid synthetic submission snapshot" },
+    });
+
+    await decide(review.reviewer.headers, review.reviewCase.id, {
+      expectedCaseVersion: review.started.body.version,
+      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+      decisionType: "APPROVED",
+      reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+      internalNote: "Restricted synthetic rollback check.",
+    }).expect(500);
+
+    expect(
+      await prisma.listingReviewCase.findUniqueOrThrow({
+        where: { id: review.reviewCase.id },
+      }),
+    ).toMatchObject({ status: "IN_REVIEW", version: review.started.body.version });
+    expect(
+      await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } }),
+    ).toMatchObject({ status: "IN_REVIEW", version: listingBefore.version });
+    expect(
+      await prisma.listingReviewDecision.count({ where: { caseId: review.reviewCase.id } }),
+    ).toBe(0);
+    expect(
+      await prisma.outboxEvent.count({
+        where: { listingId: review.listingId, eventType: "listing.published.v1" },
+      }),
+    ).toBe(0);
+    expect(
+      await prisma.idempotencyRecord.count({
+        where: { reviewCaseId: review.reviewCase.id, command: "DECIDE_LISTING_REVIEW" },
+      }),
+    ).toBe(0);
+  });
+
   it("keeps a rejected listing private and hides the restricted note from its owner", async () => {
     const review = await startReview(413, 414);
     const restrictedNote = "Restricted rejection context for operations only.";

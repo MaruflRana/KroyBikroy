@@ -10,7 +10,7 @@ function transactional<T extends object>(transaction: T) {
 }
 
 describe("listing lifecycle outbox processing", () => {
-  it.each(["DRAFT", "SUBMITTED"])(
+  it.each(["DRAFT", "SUBMITTED", "IN_REVIEW", "NEEDS_REVISION", "REJECTED"])(
     "removes any public projection when the authoritative status is %s",
     async (status) => {
       const transaction = {
