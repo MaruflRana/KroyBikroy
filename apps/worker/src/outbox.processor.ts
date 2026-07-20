@@ -15,11 +15,12 @@ interface OutboxDatabase {
       eventType: string;
       aggregateId: string;
       status: string;
+      attemptCount: number;
     } | null>;
-    update(input: {
-      where: { id: string };
+    updateMany(input: {
+      where: { id: string; status: "PROCESSING"; attemptCount: number };
       data: { status: "PROCESSED"; processedAt: Date; lastError: null };
-    }): Promise<unknown>;
+    }): Promise<{ count: number }>;
   };
   listing: {
     findUnique(input: { where: { id: string }; select: { id: true; status: true } }): Promise<{
@@ -35,9 +36,11 @@ interface OutboxDatabase {
 export async function processListingOutboxEvent(
   database: OutboxDatabase,
   eventId: string,
+  claimedAttemptCount: number,
 ): Promise<void> {
   const event = await database.outboxEvent.findUnique({ where: { id: eventId } });
   if (!event || event.status === "PROCESSED") return;
+  if (event.status !== "PROCESSING" || event.attemptCount !== claimedAttemptCount) return;
   if (event.eventType !== "LISTING_SUBMITTED") {
     throw new Error("Unsupported listing lifecycle event type");
   }
@@ -48,8 +51,8 @@ export async function processListingOutboxEvent(
   if (listing?.status !== "PUBLISHED") {
     await database.listingSearchDocument.deleteMany({ where: { listingId: event.aggregateId } });
   }
-  await database.outboxEvent.update({
-    where: { id: event.id },
+  await database.outboxEvent.updateMany({
+    where: { id: event.id, status: "PROCESSING", attemptCount: claimedAttemptCount },
     data: { status: "PROCESSED", processedAt: new Date(), lastError: null },
   });
 }
@@ -109,20 +112,23 @@ export class OutboxProcessor implements OnModuleInit, OnModuleDestroy {
           data: { status: "PROCESSING", attemptCount: { increment: 1 } },
         });
         if (claimed.count !== 1) continue;
+        const claimedAttemptCount = event.attemptCount + 1;
         try {
-          await processListingOutboxEvent(this.database, event.id);
+          await processListingOutboxEvent(this.database, event.id, claimedAttemptCount);
         } catch (error) {
           const errorName = error instanceof Error ? error.name : "UnknownError";
           const delaySeconds = Math.min(300, 2 ** Math.min(event.attemptCount + 1, 8));
-          await this.database.outboxEvent.update({
-            where: { id: event.id },
+          const failed = await this.database.outboxEvent.updateMany({
+            where: { id: event.id, status: "PROCESSING", attemptCount: claimedAttemptCount },
             data: {
               status: "FAILED",
               availableAt: new Date(Date.now() + delaySeconds * 1_000),
               lastError: errorName.slice(0, 200),
             },
           });
-          this.logger.warn(`Outbox event ${event.id} will be retried after ${errorName}.`);
+          if (failed.count === 1) {
+            this.logger.warn(`Outbox event ${event.id} will be retried after ${errorName}.`);
+          }
         }
       }
     } finally {

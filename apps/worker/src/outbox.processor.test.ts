@@ -13,20 +13,21 @@ describe("listing lifecycle outbox processing", () => {
             eventType: "LISTING_SUBMITTED",
             aggregateId: "listing-1",
             status: "PROCESSING",
+            attemptCount: 1,
           }),
-          update: vi.fn().mockResolvedValue({}),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         },
         listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status }) },
         listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
       };
 
-      await processListingOutboxEvent(database, "event-1");
+      await processListingOutboxEvent(database, "event-1", 1);
 
       expect(database.listingSearchDocument.deleteMany).toHaveBeenCalledWith({
         where: { listingId: "listing-1" },
       });
-      expect(database.outboxEvent.update).toHaveBeenCalledWith({
-        where: { id: "event-1" },
+      expect(database.outboxEvent.updateMany).toHaveBeenCalledWith({
+        where: { id: "event-1", status: "PROCESSING", attemptCount: 1 },
         data: expect.objectContaining({ status: "PROCESSED", processedAt: expect.any(Date) }),
       });
     },
@@ -40,17 +41,41 @@ describe("listing lifecycle outbox processing", () => {
           eventType: "LISTING_SUBMITTED",
           aggregateId: "listing-1",
           status: "PROCESSED",
+          attemptCount: 1,
         }),
-        update: vi.fn(),
+        updateMany: vi.fn(),
       },
       listing: { findUnique: vi.fn() },
       listingSearchDocument: { deleteMany: vi.fn() },
     };
 
-    await processListingOutboxEvent(database, "event-1");
+    await processListingOutboxEvent(database, "event-1", 1);
 
     expect(database.listing.findUnique).not.toHaveBeenCalled();
-    expect(database.outboxEvent.update).not.toHaveBeenCalled();
+    expect(database.outboxEvent.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not let a stale lease complete after another worker reclaims the event", async () => {
+    const database = {
+      outboxEvent: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "event-1",
+          eventType: "LISTING_SUBMITTED",
+          aggregateId: "listing-1",
+          status: "PROCESSING",
+          attemptCount: 2,
+        }),
+        updateMany: vi.fn(),
+      },
+      listing: { findUnique: vi.fn() },
+      listingSearchDocument: { deleteMany: vi.fn() },
+    };
+
+    await processListingOutboxEvent(database, "event-1", 1);
+
+    expect(database.listing.findUnique).not.toHaveBeenCalled();
+    expect(database.listingSearchDocument.deleteMany).not.toHaveBeenCalled();
+    expect(database.outboxEvent.updateMany).not.toHaveBeenCalled();
   });
 
   it("rechecks retry availability in the atomic claim predicate", async () => {
@@ -83,7 +108,8 @@ describe("listing lifecycle outbox processing", () => {
     const database = {
       outboxEvent: {
         findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
-        updateMany: vi.fn().mockImplementation(() => {
+        updateMany: vi.fn().mockImplementation((input: { data: { status: string } }) => {
+          if (input.data.status !== "PROCESSING") return Promise.resolve({ count: 1 });
           if (claimed) return Promise.resolve({ count: 0 });
           claimed = true;
           return Promise.resolve({ count: 1 });
@@ -93,8 +119,8 @@ describe("listing lifecycle outbox processing", () => {
           eventType: "LISTING_SUBMITTED",
           aggregateId: "listing-1",
           status: "PROCESSING",
+          attemptCount: 1,
         }),
-        update: vi.fn().mockResolvedValue({}),
       },
       listing: { findUnique: vi.fn().mockResolvedValue({ id: "listing-1", status: "SUBMITTED" }) },
       listingSearchDocument: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
@@ -106,7 +132,7 @@ describe("listing lifecycle outbox processing", () => {
     ]);
 
     expect(database.listing.findUnique).toHaveBeenCalledOnce();
-    expect(database.outboxEvent.update).toHaveBeenCalledOnce();
+    expect(database.outboxEvent.updateMany).toHaveBeenCalledTimes(3);
   });
 
   it("retains safe retry state after processing fails", async () => {
@@ -116,21 +142,20 @@ describe("listing lifecycle outbox processing", () => {
         findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUnique: vi.fn().mockRejectedValue(new TypeError("private payload must not be stored")),
-        update: vi.fn().mockResolvedValue({}),
       },
     };
 
     await new OutboxProcessor(database as never).drain();
 
-    expect(database.outboxEvent.update).toHaveBeenCalledWith({
-      where: { id: "event-1" },
+    expect(database.outboxEvent.updateMany).toHaveBeenLastCalledWith({
+      where: { id: "event-1", status: "PROCESSING", attemptCount: 1 },
       data: {
         status: "FAILED",
         availableAt: expect.any(Date),
         lastError: "TypeError",
       },
     });
-    const update = database.outboxEvent.update.mock.calls[0]?.[0] as {
+    const update = database.outboxEvent.updateMany.mock.calls.at(-1)?.[0] as {
       data: { availableAt: Date; lastError: string };
     };
     expect(update.data.availableAt.getTime()).toBeGreaterThan(before);
