@@ -27,7 +27,13 @@ interface OperationShape {
 interface OpenApiShape {
   paths: Record<
     string,
-    { delete?: OperationShape; get?: OperationShape; post?: OperationShape; patch?: OperationShape }
+    {
+      delete?: OperationShape;
+      get?: OperationShape;
+      post?: OperationShape;
+      patch?: OperationShape;
+      put?: OperationShape;
+    }
   >;
 }
 
@@ -283,6 +289,125 @@ describe("private API OpenAPI contract", () => {
     for (const operation of [claim, release, start, decision]) {
       expectErrorStatuses(operation, [400, 401, 403, 404, 409]);
     }
+  });
+
+  it("documents Slice 4 privacy, pagination, idempotency, and version contracts", () => {
+    const savedList = document.paths["/api/v1/saved-listings"]?.get;
+    const savedMutation = document.paths["/api/v1/saved-listings/{listingId}"];
+    const savedStatus = document.paths["/api/v1/saved-listings/status"]?.get;
+    const requestCreate = document.paths["/api/v1/interaction-requests"]?.post;
+    const requestRespond = document.paths["/api/v1/interaction-requests/{requestId}/respond"]?.post;
+    const sellerLeads = document.paths["/api/v1/seller/leads"]?.get;
+    const conversations = document.paths["/api/v1/conversations"]?.get;
+    const messages = document.paths["/api/v1/conversations/{conversationId}/messages"];
+    const read = document.paths["/api/v1/conversations/{conversationId}/read"]?.post;
+    const requirements = document.paths["/api/v1/requirements"];
+    const requirementUpdate = document.paths["/api/v1/requirements/{requirementId}"]?.patch;
+    const requirementActivate =
+      document.paths["/api/v1/requirements/{requirementId}/activate"]?.post;
+    const matching = document.paths["/api/v1/seller/matching-requirements"]?.get;
+    const notifications = document.paths["/api/v1/notifications"]?.get;
+    const notificationRead = document.paths["/api/v1/notifications/{notificationId}/read"]?.post;
+    if (
+      !savedList ||
+      !savedMutation?.put ||
+      !savedMutation.delete ||
+      !savedStatus ||
+      !requestCreate ||
+      !requestRespond ||
+      !sellerLeads ||
+      !conversations ||
+      !messages?.get ||
+      !messages.post ||
+      !read ||
+      !requirements?.get ||
+      !requirements.post ||
+      !requirementUpdate ||
+      !requirementActivate ||
+      !matching ||
+      !notifications ||
+      !notificationRead
+    ) {
+      throw new Error("Missing Slice 4 private operation");
+    }
+
+    for (const operation of [sellerLeads, conversations, messages.get, matching, notifications]) {
+      expect(operation.parameters).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ in: "query", name: "cursor", required: false }),
+          expect.objectContaining({ in: "query", name: "limit", required: false }),
+        ]),
+      );
+    }
+    expect(savedStatus.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ in: "query", name: "listingIds", required: true }),
+      ]),
+    );
+
+    for (const operation of [
+      requestCreate,
+      requestRespond,
+      messages.post,
+      requirements.post,
+      requirementActivate,
+    ]) {
+      expectAuthenticatedMutation(operation);
+    }
+    for (const operation of [
+      savedMutation.put,
+      savedMutation.delete,
+      read,
+      requirementUpdate,
+      notificationRead,
+    ]) {
+      expect(operation.parameters).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ in: "header", name: "origin", required: true }),
+          expect.objectContaining({ in: "header", name: "x-csrf-token", required: true }),
+        ]),
+      );
+    }
+    expect(jsonSchema(requestRespond)).toMatchObject({
+      required: ["action", "expectedVersion"],
+      additionalProperties: false,
+      properties: { expectedVersion: { type: "integer", minimum: 1 } },
+    });
+    expect(jsonSchema(requirementUpdate)).toMatchObject({
+      required: ["expectedVersion"],
+      additionalProperties: false,
+      properties: { expectedVersion: { type: "integer", minimum: 1 } },
+    });
+    expect(jsonSchema(requirementActivate)).toMatchObject({
+      required: ["expectedVersion"],
+      additionalProperties: false,
+    });
+    expect(requestCreate.responses).toHaveProperty("429");
+    expect(messages.post.responses).toHaveProperty("429");
+    expect(responseSchema(sellerLeads, 200).required).toEqual([
+      "items",
+      "nextCursor",
+      "hasMore",
+      "unreadCount",
+      "testDataLabel",
+    ]);
+    expect(responseSchema(notifications, 200).required).toContain("unreadCount");
+
+    const documentedResponses = JSON.stringify(
+      [
+        savedList,
+        requestCreate,
+        sellerLeads,
+        conversations,
+        messages.get,
+        requirements.get,
+        matching,
+        notifications,
+      ].map((operation) => operation.responses),
+    );
+    expect(documentedResponses).not.toMatch(
+      /phone|otp|csrfToken|sellerUserId|requesterUserId|ownerUserId|organizationMembership/iu,
+    );
   });
 
   it("documents every security and application error exposed by private routes", () => {

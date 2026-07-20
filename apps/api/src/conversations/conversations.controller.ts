@@ -16,6 +16,18 @@ import { ApiCookieAuth, ApiTags } from "@nestjs/swagger";
 import type { AuthenticatedRequest } from "../auth/auth.types.js";
 import { CsrfGuard } from "../auth/csrf.guard.js";
 import { SessionGuard } from "../auth/session.guard.js";
+import {
+  ApiOpaqueCursorPagination,
+  ApiPrivateMutation,
+  ApiPrivateRead,
+  conversationDetailSchema,
+  conversationMessagePageSchema,
+  conversationMessageSchema,
+  conversationPageSchema,
+  messageBodySchema,
+  readConversationBodySchema,
+  readConversationResponseSchema,
+} from "../common/marketplace-interactions.openapi.js";
 import { ConversationsService } from "./conversations.service.js";
 
 @Controller("conversations")
@@ -25,6 +37,8 @@ export class ConversationsController {
   constructor(@Inject(ConversationsService) private readonly conversations: ConversationsService) {}
 
   @Get()
+  @ApiOpaqueCursorPagination()
+  @ApiPrivateRead(conversationPageSchema, "Participant-scoped conversation inbox.")
   @UseGuards(SessionGuard)
   list(
     @Req() request: AuthenticatedRequest,
@@ -35,12 +49,15 @@ export class ConversationsController {
   }
 
   @Get(":conversationId")
+  @ApiPrivateRead(conversationDetailSchema, "Participant-scoped conversation context.")
   @UseGuards(SessionGuard)
   detail(@Req() request: AuthenticatedRequest, @Param("conversationId") id: string) {
     return this.conversations.detail(request.auth.user.id, id);
   }
 
   @Get(":conversationId/messages")
+  @ApiOpaqueCursorPagination()
+  @ApiPrivateRead(conversationMessagePageSchema, "Participant-scoped immutable message history.")
   @UseGuards(SessionGuard)
   messages(
     @Req() request: AuthenticatedRequest,
@@ -52,6 +69,14 @@ export class ConversationsController {
   }
 
   @Post(":conversationId/messages")
+  @ApiPrivateMutation({
+    body: messageBodySchema,
+    response: conversationMessageSchema,
+    description: "Append one plain-text message to an active participant conversation.",
+    idempotent: true,
+    created: true,
+    rateLimited: true,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   send(
     @Req() request: AuthenticatedRequest,
@@ -64,6 +89,11 @@ export class ConversationsController {
 
   @Post(":conversationId/read")
   @HttpCode(200)
+  @ApiPrivateMutation({
+    body: readConversationBodySchema,
+    response: readConversationResponseSchema,
+    description: "Idempotently advance this participant's read sequence.",
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   read(
     @Req() request: AuthenticatedRequest,

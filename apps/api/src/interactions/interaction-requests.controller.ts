@@ -15,6 +15,15 @@ import { ApiCookieAuth, ApiTags } from "@nestjs/swagger";
 import type { AuthenticatedRequest } from "../auth/auth.types.js";
 import { CsrfGuard } from "../auth/csrf.guard.js";
 import { SessionGuard } from "../auth/session.guard.js";
+import {
+  ApiPrivateMutation,
+  ApiPrivateRead,
+  cancelRequestBodySchema,
+  createRequestBodySchema,
+  interactionRequestPageSchema,
+  interactionRequestSchema,
+  respondRequestBodySchema,
+} from "../common/marketplace-interactions.openapi.js";
 import { InteractionRequestsService } from "./interaction-requests.service.js";
 
 @Controller("interaction-requests")
@@ -27,6 +36,14 @@ export class InteractionRequestsController {
   ) {}
 
   @Post()
+  @ApiPrivateMutation({
+    body: createRequestBodySchema,
+    response: interactionRequestSchema,
+    description: "Create a request pinned to the listing's current public publication context.",
+    idempotent: true,
+    created: true,
+    rateLimited: true,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   create(
     @Req() request: AuthenticatedRequest,
@@ -37,12 +54,14 @@ export class InteractionRequestsController {
   }
 
   @Get()
+  @ApiPrivateRead(interactionRequestPageSchema, "Requests created by the current actor.")
   @UseGuards(SessionGuard)
   list(@Req() request: AuthenticatedRequest) {
     return this.interactions.list(request.auth.user.id);
   }
 
   @Get(":requestId")
+  @ApiPrivateRead(interactionRequestSchema, "Participant-scoped request detail.")
   @UseGuards(SessionGuard)
   detail(@Req() request: AuthenticatedRequest, @Param("requestId") requestId: string) {
     return this.interactions.detail(request.auth.user.id, requestId);
@@ -50,6 +69,12 @@ export class InteractionRequestsController {
 
   @Post(":requestId/respond")
   @HttpCode(200)
+  @ApiPrivateMutation({
+    body: respondRequestBodySchema,
+    response: interactionRequestSchema,
+    description: "Apply a seller response using optimistic version concurrency.",
+    idempotent: true,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   respond(
     @Req() request: AuthenticatedRequest,
@@ -62,6 +87,12 @@ export class InteractionRequestsController {
 
   @Post(":requestId/cancel")
   @HttpCode(200)
+  @ApiPrivateMutation({
+    body: cancelRequestBodySchema,
+    response: interactionRequestSchema,
+    description: "Cancel the request using optimistic version concurrency.",
+    idempotent: true,
+  })
   @UseGuards(SessionGuard, CsrfGuard)
   cancel(
     @Req() request: AuthenticatedRequest,

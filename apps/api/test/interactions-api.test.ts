@@ -16,6 +16,10 @@ const OTP_CODE = randomInt(100_000, 1_000_000).toString();
 const WEB_ORIGIN = "http://localhost:3000";
 const prisma = new PrismaClient();
 
+function uniqueSyntheticPhone(): string {
+  return `+88019${randomInt(10_000_000, 100_000_000)}`;
+}
+
 function cookieValue(cookies: string[], name: string): string {
   const cookie = cookies.find((value) => value.startsWith(`${name}=`));
   if (!cookie) throw new Error(`Missing ${name} cookie`);
@@ -431,6 +435,87 @@ describe("marketplace interactions API", () => {
         .set("Cookie", individualSeller.Cookie)
         .expect(404);
     });
+
+    it("paginates seller leads with signed actor-scoped cursors and accurate unread counts", async () => {
+      const firstBuyer = await authenticate(uniqueSyntheticPhone());
+      const secondBuyer = await authenticate(uniqueSyntheticPhone());
+      const seller = await authenticate("+8801700000202");
+      const first = await request(app.getHttpServer())
+        .post("/api/v1/interaction-requests")
+        .set(firstBuyer)
+        .set("idempotency-key", randomUUID())
+        .send({ listingId: "lst-demo-mobile-mirpur", requestType: "CONTACT" })
+        .expect(201);
+      const second = await request(app.getHttpServer())
+        .post("/api/v1/interaction-requests")
+        .set(secondBuyer)
+        .set("idempotency-key", randomUUID())
+        .send({ listingId: "lst-demo-property-rent-uttara", requestType: "CONTACT" })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`/api/v1/conversations/${second.body.conversationId}/messages`)
+        .set(secondBuyer)
+        .set("idempotency-key", randomUUID())
+        .send({ body: "A private demonstration lead message" })
+        .expect(201);
+      const firstBoundary = new Date(Date.UTC(2200, 0, 1) + randomInt(1, 1_000_000_000));
+      const secondBoundary = new Date(firstBoundary.getTime() + 1);
+      await prisma.conversation.update({
+        where: { id: first.body.conversationId as string },
+        data: { lastActivityAt: firstBoundary },
+      });
+      await prisma.conversation.update({
+        where: { id: second.body.conversationId as string },
+        data: { lastActivityAt: secondBoundary },
+      });
+
+      const firstPage = await request(app.getHttpServer())
+        .get("/api/v1/seller/leads?limit=1")
+        .set("Cookie", seller.Cookie)
+        .expect(200);
+      expect(firstPage.body).toMatchObject({
+        items: [expect.objectContaining({ id: second.body.id, unreadMessageCount: 1 })],
+        hasMore: true,
+        nextCursor: expect.any(String),
+      });
+      expect(firstPage.body.unreadCount).toBeGreaterThanOrEqual(1);
+
+      const secondPage = await request(app.getHttpServer())
+        .get(`/api/v1/seller/leads?limit=1&cursor=${encodeURIComponent(firstPage.body.nextCursor)}`)
+        .set("Cookie", seller.Cookie)
+        .expect(200);
+      expect(secondPage.body.items).toEqual([
+        expect.objectContaining({ id: first.body.id, unreadMessageCount: 0 }),
+      ]);
+      await request(app.getHttpServer())
+        .get(
+          `/api/v1/seller/leads?limit=1&cursor=${encodeURIComponent(`${firstPage.body.nextCursor}x`)}`,
+        )
+        .set("Cookie", seller.Cookie)
+        .expect(400);
+    });
+
+    it("rate limits request creation per requester without trusting client keys", async () => {
+      const buyer = await authenticate(uniqueSyntheticPhone());
+      for (let index = 0; index < 10; index += 1) {
+        await request(app.getHttpServer())
+          .post("/api/v1/interaction-requests")
+          .set(buyer)
+          .set("idempotency-key", randomUUID())
+          .send({ listingId: "lst-demo-mobile-mirpur", requestType: "CONTACT" })
+          .expect(201);
+      }
+      const limited = await request(app.getHttpServer())
+        .post("/api/v1/interaction-requests")
+        .set(buyer)
+        .set("idempotency-key", randomUUID())
+        .send({ listingId: "lst-demo-mobile-mirpur", requestType: "CONTACT" })
+        .expect(429);
+      expect(limited.body.error).toMatchObject({
+        code: "interaction.rate_limited",
+        retryable: true,
+      });
+    });
   });
 
   describe("contextual conversations and messages", () => {
@@ -603,6 +688,36 @@ describe("marketplace interactions API", () => {
         .set("Cookie", buyer.Cookie)
         .expect(200);
     });
+
+    it("rate limits message appends per sender while preserving the thread", async () => {
+      const { buyer, created } = await createRequest(
+        uniqueSyntheticPhone(),
+        "lst-demo-mobile-mirpur",
+      );
+      for (let index = 0; index < 30; index += 1) {
+        await request(app.getHttpServer())
+          .post(`/api/v1/conversations/${created.conversationId}/messages`)
+          .set(buyer)
+          .set("idempotency-key", randomUUID())
+          .send({ body: `Demonstration rate test message ${index + 1}` })
+          .expect(201);
+      }
+      const limited = await request(app.getHttpServer())
+        .post(`/api/v1/conversations/${created.conversationId}/messages`)
+        .set(buyer)
+        .set("idempotency-key", randomUUID())
+        .send({ body: "This message should be rate limited" })
+        .expect(429);
+      expect(limited.body.error).toMatchObject({
+        code: "message.rate_limited",
+        retryable: false,
+      });
+      const thread = await request(app.getHttpServer())
+        .get(`/api/v1/conversations/${created.conversationId}/messages?limit=30`)
+        .set("Cookie", buyer.Cookie)
+        .expect(200);
+      expect(thread.body.items).toHaveLength(30);
+    });
   });
 
   describe("private requirements and seller matching", () => {
@@ -663,13 +778,25 @@ describe("marketplace interactions API", () => {
         .set("idempotency-key", randomUUID())
         .send({ ...requirementInput, visibility: "MATCHING_SELLERS" })
         .expect(201);
+      const edits = await Promise.all([
+        request(app.getHttpServer())
+          .patch(`/api/v1/requirements/${created.body.id}`)
+          .set(owner)
+          .send({ expectedVersion: 1, descriptionEn: "Concurrent requirement edit A" }),
+        request(app.getHttpServer())
+          .patch(`/api/v1/requirements/${created.body.id}`)
+          .set(owner)
+          .send({ expectedVersion: 1, descriptionEn: "Concurrent requirement edit B" }),
+      ]);
+      expect(edits.filter(({ status }) => status === 200)).toHaveLength(1);
+      expect(edits.filter(({ status }) => status === 409)).toHaveLength(1);
       const activated = await request(app.getHttpServer())
         .post(`/api/v1/requirements/${created.body.id}/activate`)
         .set(owner)
         .set("idempotency-key", randomUUID())
-        .send({ expectedVersion: 1 })
+        .send({ expectedVersion: 2 })
         .expect(200);
-      expect(activated.body).toMatchObject({ state: "ACTIVE", version: 2 });
+      expect(activated.body).toMatchObject({ state: "ACTIVE", version: 3 });
       await request(app.getHttpServer())
         .post(`/api/v1/requirements/${created.body.id}/pause`)
         .set(owner)
@@ -680,9 +807,9 @@ describe("marketplace interactions API", () => {
         .post(`/api/v1/requirements/${created.body.id}/pause`)
         .set(owner)
         .set("idempotency-key", randomUUID())
-        .send({ expectedVersion: 2 })
+        .send({ expectedVersion: 3 })
         .expect(200);
-      expect(paused.body).toMatchObject({ state: "PAUSED", version: 3 });
+      expect(paused.body).toMatchObject({ state: "PAUSED", version: 4 });
     });
 
     it("conceals private requirements and shows shared requirements only to qualifying sellers", async () => {

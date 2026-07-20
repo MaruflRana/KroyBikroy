@@ -66,7 +66,7 @@ Conversation, message, seller-lead, matching-requirement, and notification feeds
 
 `RequirementPost` stores owner, category and pinned active category version, canonical active location, descendant-scope flag, budget range, currency, optional price period, at least one bounded English/Bangla description, expiry, visibility, state, version, and timestamps. Visibility defaults to `PRIVATE`; lifecycle is `DRAFT -> ACTIVE -> PAUSED -> ACTIVE -> CLOSED`, with `ACTIVE -> EXPIRED`. Only the owner may read or mutate the full record. Draft deletion remains a hard delete because no active history exists; active and later states are retained.
 
-Activation validates category/location activity, unchanged pinned category version, budget ordering, maximum expiry horizon, expected version, and idempotency. The worker processes scheduled requirement-expiry outbox records with claim fencing, compare-and-set state, audit, and an expired-notification event. An approaching-expiry notification is scheduled 24 hours before expiry when that time is still future.
+Activation validates category/location activity, unchanged pinned category version, budget ordering, maximum expiry horizon, expected version, and idempotency. A deterministic worker scan processes due active requirements with compare-and-set state, audit, and an expired-notification event. This slice does not configure a separate approaching-expiry reminder schedule.
 
 Matching-seller access is a separate minimal DTO. A requirement must be `ACTIVE`, unexpired, and `MATCHING_SELLERS`. The actor must individually own a current public projection or be an active `OWNER`/`POSTER` of the owning organisation. Category IDs must match. With descendant scope enabled, the requirement location must be present in the projection's canonical ancestor path; otherwise the public location must match exactly. Draft/submitted/revision/rejected/stale/non-current inventory never qualifies. The seller DTO contains no owner ID, display name, phone, email, session, direct-message action, or unrelated account data.
 
@@ -90,7 +90,7 @@ English and Bangla labels are semantically paired. Desktop and mobile layouts in
 
 ## Migration and seed strategy
 
-One additive migration creates the new enums, tables, indexes, checks, and restrictive history/publication foreign keys. It backfills private seller owner context for the eight existing seeded listings without altering their public projection content, then adds the required owner check. No merged migration is edited and no audit/request history cascades.
+One additive migration creates the new enums, tables, indexes, checks, and restrictive history/publication foreign keys. It adds separate private `SeededListingSellerContext` rows for the eight existing seeded listings without rewriting their established `SEEDED` ownership fields or public projection content. No merged migration is edited and no audit/request history cascades.
 
 Deterministic seeds add category policies, synthetic buyer/seller/professional phone identities, individual and organisation listing ownership, saved/request/conversation/message/requirement/notification examples, and safe demonstration labels. No reusable OTP, raw session token, real name, real message, exact address, or contact data is seeded. Seed reruns preserve unrelated and historical rows.
 

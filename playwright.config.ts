@@ -22,7 +22,8 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'pnpm --filter "./packages/**" build && pnpm --filter @kroybikroy/api dev',
+      command:
+        'pnpm --filter "./packages/**" build && pnpm --parallel --filter @kroybikroy/api --filter @kroybikroy/worker dev',
       url: "http://localhost:4000/api/v1/health",
       timeout: 120_000,
       reuseExistingServer: true,

@@ -2,6 +2,7 @@ import { HttpStatus, Inject, Injectable } from "@nestjs/common";
 import { Prisma, type InteractionRequestState } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
+import { parseEnvironment } from "@kroybikroy/config";
 import type {
   InteractionRequestDto,
   InteractionRequestPageDto,
@@ -22,6 +23,7 @@ import {
   currentPublicInteractionDocument,
   sellerContextFromPublicDocument,
 } from "./public-interaction-context.js";
+import { decodePrivateCursor, encodePrivateCursor } from "./private-cursor.js";
 
 const requestInclude = Prisma.validator<Prisma.InteractionRequestInclude>()({
   requesterUser: { select: { displayName: true } },
@@ -94,6 +96,8 @@ function ruleError(error: unknown): never {
 
 @Injectable()
 export class InteractionRequestsService {
+  private readonly cursorSecret = parseEnvironment(process.env).interactionCursorSecret;
+
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   private notFound(): never {
@@ -639,31 +643,103 @@ export class InteractionRequestsService {
     return this.map(request, "SELLER");
   }
 
-  async sellerLeads(userId: string): Promise<SellerLeadPageDto> {
+  async sellerLeads(
+    userId: string,
+    rawCursor: string | undefined,
+    rawLimit: string | undefined,
+  ): Promise<SellerLeadPageDto> {
     const memberships = await this.prisma.organizationMembership.findMany({
       where: { userId, status: "ACTIVE", role: { in: ["OWNER", "POSTER"] } },
       select: { organizationId: true },
     });
-    const requests = await this.prisma.interactionRequest.findMany({
+    const limit = Math.min(Math.max(Number(rawLimit) || 20, 1), 50);
+    let boundary: { at: Date; id: string } | null = null;
+    if (rawCursor) {
+      try {
+        const decoded = decodePrivateCursor(
+          rawCursor,
+          { kind: "seller-leads", scope: userId },
+          this.cursorSecret,
+        );
+        const at = new Date(decoded.at ?? "");
+        if (!decoded.id || !Number.isFinite(at.getTime())) throw new Error("invalid");
+        boundary = { at, id: decoded.id };
+      } catch {
+        throw new PublicApiException(HttpStatus.BAD_REQUEST, {
+          code: "cursor.invalid",
+          messageKey: "errors.cursor.invalid",
+          retryable: false,
+        });
+      }
+    }
+    const conversations = await this.prisma.conversation.findMany({
       where: {
-        OR: [
-          { sellerUserId: userId },
-          { sellerOrganizationId: { in: memberships.map(({ organizationId }) => organizationId) } },
-        ],
+        request: {
+          OR: [
+            { sellerUserId: userId },
+            {
+              sellerOrganizationId: {
+                in: memberships.map(({ organizationId }) => organizationId),
+              },
+            },
+          ],
+        },
+        ...(boundary
+          ? {
+              OR: [
+                { lastActivityAt: { lt: boundary.at } },
+                { lastActivityAt: boundary.at, id: { lt: boundary.id } },
+              ],
+            }
+          : {}),
       },
-      include: requestInclude,
-      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-      take: 51,
+      include: {
+        request: { include: requestInclude },
+        parties: { select: { id: true, partyType: true } },
+      },
+      orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    const hasMore = requests.length > 50;
+    const page = conversations.slice(0, limit);
+    const items = await Promise.all(
+      page.map(async (conversation) => {
+        const sellerParty = conversation.parties.find(({ partyType }) => partyType === "SELLER");
+        if (!sellerParty) throw new Error("Seller lead conversation party is missing.");
+        const readState = await this.prisma.conversationReadState.findUnique({
+          where: { conversationId_userId: { conversationId: conversation.id, userId } },
+          select: { lastReadSequence: true },
+        });
+        const unreadMessageCount = await this.prisma.conversationMessage.count({
+          where: {
+            conversationId: conversation.id,
+            senderPartyId: { not: sellerParty.id },
+            sequence: { gt: readState?.lastReadSequence ?? 0n },
+          },
+        });
+        return {
+          ...this.map(conversation.request, "SELLER"),
+          unreadMessageCount,
+          lastActivityAt: conversation.lastActivityAt.toISOString(),
+        };
+      }),
+    );
+    const last = page.at(-1);
     return {
-      items: requests.slice(0, 50).map((item) => ({
-        ...this.map(item, "SELLER"),
-        lastActivityAt: (item.conversation?.lastActivityAt ?? item.updatedAt).toISOString(),
-      })),
-      nextCursor: null,
-      hasMore,
-      unreadCount: 0,
+      items,
+      nextCursor:
+        conversations.length > limit && last
+          ? encodePrivateCursor(
+              {
+                kind: "seller-leads",
+                scope: userId,
+                at: last.lastActivityAt.toISOString(),
+                id: last.id,
+              },
+              this.cursorSecret,
+            )
+          : null,
+      hasMore: conversations.length > limit,
+      unreadCount: items.reduce((total, item) => total + item.unreadMessageCount, 0),
       testDataLabel: "Demonstration data",
     };
   }

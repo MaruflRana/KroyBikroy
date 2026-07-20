@@ -402,8 +402,13 @@ export class RequirementsService {
         "requirement.context_invalid",
         "errors.requirement.contextInvalid",
       );
-    const updated = await this.prisma.requirementPost.update({
-      where: { id },
+    const write = await this.prisma.requirementPost.updateMany({
+      where: {
+        id,
+        ownerUserId: userId,
+        version: body.expectedVersion as number,
+        state: { in: ["DRAFT", "PAUSED"] },
+      },
       data: {
         locationId: input.locationId,
         includeDescendantLocations: input.includeDescendantLocations,
@@ -417,8 +422,25 @@ export class RequirementsService {
         visibility: input.visibility,
         version: { increment: 1 },
       },
+    });
+    if (write.count !== 1) {
+      const latest = await this.prisma.requirementPost.findFirst({
+        where: { id, ownerUserId: userId },
+        select: { version: true },
+      });
+      if (!latest) return this.notFound();
+      return fail(
+        HttpStatus.CONFLICT,
+        "requirement.version_conflict",
+        "errors.requirement.versionConflict",
+        latest.version,
+      );
+    }
+    const updated = await this.prisma.requirementPost.findFirst({
+      where: { id, ownerUserId: userId },
       include: requirementInclude,
     });
+    if (!updated) return this.notFound();
     return this.map(updated);
   }
 

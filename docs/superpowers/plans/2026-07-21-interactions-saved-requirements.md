@@ -27,7 +27,7 @@
 
 - `packages/domain/src/interactions.ts` owns policy, request/requirement transition matrices, plain-text/time/budget validation, and permitted-action helpers.
 - `packages/contracts/src/interactions.ts` owns all Prisma-free Slice 4 DTOs and command types.
-- `prisma/schema.prisma` and `prisma/migrations/20260721030000_marketplace_interactions/migration.sql` own persistence, checks, restrictive history references, and seeded-owner backfill.
+- `prisma/schema.prisma` and `prisma/migrations/20260721030000_marketplace_interactions/migration.sql` own persistence, checks, restrictive history references, and separate seeded-seller compatibility context.
 - `prisma/interaction-seed-data.ts` owns deterministic policies and synthetic interaction fixtures; `prisma/seed.ts` applies additive upserts.
 - `apps/api/src/interactions/` owns publication-context resolution, live seller authority, signed cursors, request lifecycle, and conversations.
 - `apps/api/src/saved/`, `requirements/`, `seller/`, and `notifications/` own their bounded controllers/services and narrow selects.
@@ -65,7 +65,7 @@
 
 - [ ] Add failing schema tests for saved uniqueness, request seller XOR, seeded/user publication binding checks, one conversation/request, party XOR, message sequence uniqueness, immutable transition indexes, requirement budget/owner checks, notification event/recipient uniqueness, and restrictive foreign keys.
 - [ ] Run `pnpm exec vitest run prisma/schema.test.ts` and confirm the named assertions fail.
-- [ ] Extend the Prisma schema and write one additive SQL migration. Backfill owner context for the eight seeded listings without changing public projection fields. Use `ON DELETE RESTRICT` for requests, transitions, messages, and notification evidence.
+- [x] Extend the Prisma schema and write one additive SQL migration. Add separate seller context for the eight seeded listings without changing their established ownership or public projection fields. Use `ON DELETE RESTRICT` for requests, transitions, messages, and notification evidence.
 - [ ] Run `pnpm db:generate`, rerun the schema tests, and scan the new SQL with `Select-String` for `DROP TABLE|DROP COLUMN|DROP INDEX`; require no matches.
 
 ### Task 3: Deterministic policies and demonstration fixtures
