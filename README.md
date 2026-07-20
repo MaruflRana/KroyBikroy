@@ -1,6 +1,6 @@
 # KroyBikroy
 
-KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. It now includes the approved public marketplace foundation plus Slice 2 account access and guided listing drafts: phone verification, role-aware onboarding, private autosaved drafts, preview, review submission, and a seller workspace.
+KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. It now includes the approved public marketplace foundation, Slice 2 account access and guided listing drafts, and Slice 3 controlled publication: explicit review cases, governed revision/rejection reasons, authorised reviewer assignment, immutable decisions, and asynchronous public-safe projection.
 
 All included marketplace records are synthetic and visibly labelled **“Demonstration data.”** This slice does not claim that users, sellers, products, properties, or documents are verified.
 
@@ -94,6 +94,10 @@ pnpm exec playwright install chromium
 | `/post/[draftId]`               | Dynamic details, public location, privacy, and autosave  |
 | `/post/[draftId]/preview`       | Exact saved public-representation preview                |
 | `/seller`, `/seller/listings`   | Seller overview and private listing workspace            |
+| `/seller/listings/[id]`         | Review cycles, governed outcome, and publication state   |
+| `/ops`                          | Distinct internal operations entry                       |
+| `/ops/listing-reviews`          | Role-protected review queue and filters                  |
+| `/ops/listing-reviews/[caseId]` | Exact submitted snapshot and governed review decision    |
 
 Use `?lang=bn` for Bangla interface content. Selected canonical locations are carried as `location` and a public label, while the API applies descendant-aware filtering through the search projection.
 
@@ -168,14 +172,35 @@ All endpoints remain under `/api/v1`. Public endpoints are unchanged. The privat
 - `GET /listing-drafts/:id`
 - `PATCH /listing-drafts/:id`
 - `POST /listing-drafts/:id/submit`
+- `POST /listing-drafts/:id/resubmit`
 - `GET /seller/listings`
 - `GET /seller/listings/:id`
+- `GET /seller/listings/:id/review-history`
+- `GET /ops/listing-reviews`
+- `GET /ops/listing-reviews/:caseId`
+- `POST /ops/listing-reviews/:caseId/claim`
+- `POST /ops/listing-reviews/:caseId/release`
+- `POST /ops/listing-reviews/:caseId/start`
+- `POST /ops/listing-reviews/:caseId/decisions`
 
-Draft creation and submission require an `Idempotency-Key` header. Draft updates require `expectedVersion`; stale saves receive HTTP `409` with the current version in the stable error envelope. Authenticated mutations require both the configured browser origin and the session-bound CSRF token.
+Draft creation, submission, resubmission, and review transitions require an `Idempotency-Key` header. Draft/revision updates require `expectedVersion`; review transitions require `expectedCaseVersion`, and decisions require the exact `reviewedSubmissionVersionId`. Stale mutations receive HTTP `409` with the current version in the stable error envelope. Authenticated mutations require both the configured browser origin and the session-bound CSRF token.
+
+## Operations acceptance accounts
+
+The deterministic seed adds two credential-free synthetic accounts:
+
+| Purpose          | Synthetic phone | Operational role   |
+| ---------------- | --------------- | ------------------ |
+| Listing reviewer | `01700000301`   | `LISTING_REVIEWER` |
+| Operations lead  | `01700000302`   | `OPERATIONS_LEAD`  |
+
+They authenticate through the same local acceptance OTP configured in the current shell. The seed contains no OTP, password, raw session token, or reusable credential. Normal accounts cannot create or modify operational assignments through any public API.
+
+Governed reason definitions are versioned and seeded additively. The operations UI derives the English and Bangla seller notice from the selected reason. Reviewer free text is restricted to an internal note and is never returned to sellers or public routes. Approval records only completion of the publication checklist; it does not add a verification or trust badge.
 
 ## Database lifecycle
 
-The published initial migration is unchanged. Apply the additive Slice 2 migrations and upsert deterministic synthetic data with:
+All merged migrations remain unchanged. Apply the additive Slice 2 and Slice 3 migrations and upsert deterministic synthetic data with:
 
 ```powershell
 pnpm install
@@ -185,7 +210,7 @@ pnpm db:migrate
 pnpm db:seed
 ```
 
-The seed retains the original eight `PUBLISHED` public records and adds three credential-free synthetic account paths plus one synthetic organisation. Re-running it never deletes unrelated accounts, drafts, history, audit records, or outbox data. Acceptance credentials always come from the local environment, never the seed.
+The seed retains the original eight `PUBLISHED` public records, the Slice 2 account and organisation fixtures, and adds the two operational accounts plus nine governed review reasons. Re-running it never deletes unrelated accounts, drafts, review cases, decisions, listing versions, audit records, outbox events, or projections. Acceptance credentials always come from the local environment, never the seed.
 
 ## Security and lifecycle guarantees
 
@@ -194,9 +219,14 @@ The seed retains the original eight `PUBLISHED` public records and adds three cr
 - Sessions expire and can be inspected, revoked, or signed out. Authentication tokens are never stored in browser local storage.
 - A user-created listing has exactly one database-enforced acting owner: an individual user or an organisation represented by an active authorised member.
 - Each material save and submission writes an immutable, category-version-pinned `ListingVersion`.
-- Submission changes `DRAFT` to `SUBMITTED` only and atomically writes an audit event, idempotency result, and outbox event.
-- `DRAFT` and `SUBMITTED` are private and never enter public search. No seller endpoint can set `PUBLISHED`.
+- Submission and resubmission atomically create an immutable `SUBMISSION` version and exactly one queued review case bound to that version.
+- Seller states are `DRAFT`, `SUBMITTED`, `IN_REVIEW`, `NEEDS_REVISION`, `REJECTED`, and `PUBLISHED`. Only `DRAFT` and `NEEDS_REVISION` are editable by their valid owner context.
+- Case claims use an optimistic compare-and-set. Only the assigned active reviewer can start or decide; reviewers cannot act on their own individual listing or an organisation listing where they hold membership.
+- Decisions are append-only and select an active, outcome-matching governed reason. Seller history omits reviewer identity and restricted internal notes.
+- Approval is the only path to `PUBLISHED`. Seller endpoints accept no lifecycle status and can never publish directly.
+- The approval transaction emits `listing.published.v1`; the worker creates the public-safe search projection from the exact reviewed submission snapshot. Public search and detail remain unavailable until that projection succeeds.
+- Every non-public state is excluded from public search. A stale projection is removed when the authoritative state or active public references are no longer eligible.
 
-## Intentional Slice 2 exclusions
+## Intentional Slice 3 exclusions
 
-Media upload, evidence submission, verification, review/moderation operations, messaging, invitations, billing, payments, private exact addresses, exact coordinates, real contact information, and direct publication are not implemented. Preview uses the existing category demonstration illustration and states that media is incomplete. Submitted listings remain private and read-only until a future authorised review/revision slice.
+Media upload, evidence/document submission, verification, trust badges, messaging, invitations, billing, payments, appeals, policy-configuration screens, property-specific expansion, private exact addresses, exact coordinates, real contact information, seller editing after publication, and listing closure are not implemented. Preview and public display use the existing category demonstration illustration and state that media remains excluded.
