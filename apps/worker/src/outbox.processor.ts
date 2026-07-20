@@ -98,6 +98,7 @@ export class OutboxProcessor implements OnModuleInit, OnModuleDestroy {
         const claimed = await this.database.outboxEvent.updateMany({
           where: {
             id: event.id,
+            attemptCount: event.attemptCount,
             OR: [
               {
                 status: { in: ["PENDING", "FAILED"] },

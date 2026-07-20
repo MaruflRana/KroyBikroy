@@ -91,6 +91,7 @@ describe("listing lifecycle outbox processing", () => {
     expect(database.outboxEvent.updateMany).toHaveBeenCalledWith({
       where: {
         id: "event-1",
+        attemptCount: 2,
         OR: [
           {
             status: { in: ["PENDING", "FAILED"] },
@@ -101,6 +102,27 @@ describe("listing lifecycle outbox processing", () => {
       },
       data: { status: "PROCESSING", attemptCount: { increment: 1 } },
     });
+  });
+
+  it("does not process a retry claimed from a stale candidate snapshot", async () => {
+    const database = {
+      outboxEvent: {
+        findMany: vi.fn().mockResolvedValue([{ id: "event-1", attemptCount: 0 }]),
+        updateMany: vi
+          .fn()
+          .mockImplementation((input: { where: { attemptCount?: number } }) =>
+            Promise.resolve({ count: input.where.attemptCount === 0 ? 0 : 1 }),
+          ),
+        findUnique: vi.fn(),
+      },
+    };
+
+    await new OutboxProcessor(database as never).drain();
+
+    expect(database.outboxEvent.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ attemptCount: 0 }) }),
+    );
+    expect(database.outboxEvent.findUnique).not.toHaveBeenCalled();
   });
 
   it("allows only one worker to process a shared claim", async () => {
