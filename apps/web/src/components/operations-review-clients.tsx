@@ -284,12 +284,24 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                     <dd lang="bn">{reviewCase.snapshot.title.bn || "—"}</dd>
                   </div>
                   <div>
-                    <dt>Category</dt>
+                    <dt>Listing intent</dt>
+                    <dd>{reviewCase.snapshot.intent}</dd>
+                  </div>
+                  <div>
+                    <dt>Category (English)</dt>
                     <dd>{reviewCase.snapshot.category.label.en}</dd>
                   </div>
                   <div>
-                    <dt>Public location</dt>
+                    <dt>Category (Bangla)</dt>
+                    <dd lang="bn">{reviewCase.snapshot.category.label.bn}</dd>
+                  </div>
+                  <div>
+                    <dt>Public location (English)</dt>
                     <dd>{reviewCase.snapshot.publicLocation.label.en}</dd>
+                  </div>
+                  <div>
+                    <dt>Public location (Bangla)</dt>
+                    <dd lang="bn">{reviewCase.snapshot.publicLocation.label.bn}</dd>
                   </div>
                   <div>
                     <dt>Seller type</dt>
@@ -303,8 +315,10 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                     </dd>
                   </div>
                 </dl>
-                <h3>Description</h3>
-                <p>{reviewCase.snapshot.description.en || reviewCase.snapshot.description.bn}</p>
+                <h3>English description</h3>
+                <p>{reviewCase.snapshot.description.en || "—"}</p>
+                <h3>Bangla description</h3>
+                <p lang="bn">{reviewCase.snapshot.description.bn || "—"}</p>
                 <h3>Governed public attributes</h3>
                 <dl>
                   {Object.entries(reviewCase.snapshot.publicAttributes).map(([key, value]) => (
@@ -325,7 +339,8 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                   {reviewCase.assignedToCurrentActor ? "Assigned to you" : "Not assigned to you"}
                 </p>
                 <div className="ops-write-controls">
-                  {reviewCase.status === "QUEUED" ? (
+                  {reviewCase.status === "QUEUED" &&
+                  reviewCase.activeRole === "LISTING_REVIEWER" ? (
                     <button
                       className="primary-action"
                       disabled={busy}
@@ -335,7 +350,9 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                       Claim case
                     </button>
                   ) : null}
-                  {reviewCase.status === "CLAIMED" ? (
+                  {reviewCase.status === "CLAIMED" &&
+                  (reviewCase.assignedToCurrentActor ||
+                    reviewCase.activeRole === "OPERATIONS_LEAD") ? (
                     <button
                       className="secondary-action"
                       disabled={busy}
@@ -345,7 +362,9 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                       Release case
                     </button>
                   ) : null}
-                  {reviewCase.status === "CLAIMED" && reviewCase.assignedToCurrentActor ? (
+                  {reviewCase.status === "CLAIMED" &&
+                  reviewCase.assignedToCurrentActor &&
+                  reviewCase.activeRole === "LISTING_REVIEWER" ? (
                     <button
                       className="primary-action"
                       disabled={busy}
@@ -357,7 +376,9 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                   ) : null}
                 </div>
 
-                {reviewCase.status === "IN_REVIEW" && reviewCase.assignedToCurrentActor ? (
+                {reviewCase.status === "IN_REVIEW" &&
+                reviewCase.assignedToCurrentActor &&
+                reviewCase.activeRole === "LISTING_REVIEWER" ? (
                   <form
                     className="ops-decision-form ops-write-controls"
                     onSubmit={(event) => {
@@ -444,6 +465,51 @@ export function OperationsReviewCaseClient({ caseId }: { caseId: string }) {
                 ) : null}
               </aside>
             </div>
+
+            {reviewCase.decision ? (
+              <section
+                className="operations-history recorded-decision"
+                aria-labelledby="recorded-decision-heading"
+              >
+                <p className="step-kicker">IMMUTABLE REVIEW OUTCOME</p>
+                <h2 id="recorded-decision-heading">Recorded decision</h2>
+                <dl>
+                  <div>
+                    <dt>Outcome</dt>
+                    <dd>{reviewCase.decision.decisionType}</dd>
+                  </div>
+                  <div>
+                    <dt>Governed reason</dt>
+                    <dd>{reviewCase.decision.reasonCode}</dd>
+                  </div>
+                  <div>
+                    <dt>Reviewed submission version</dt>
+                    <dd>{reviewCase.decision.reviewedSubmissionVersionId}</dd>
+                  </div>
+                  <div>
+                    <dt>Policy version</dt>
+                    <dd>{reviewCase.decision.policyVersion}</dd>
+                  </div>
+                  <div>
+                    <dt>Resulting listing version</dt>
+                    <dd>{reviewCase.decision.resultingListingVersion ?? "Not applicable"}</dd>
+                  </div>
+                  <div>
+                    <dt>Decision time</dt>
+                    <dd>{new Date(reviewCase.decision.decidedAt).toLocaleString("en-BD")}</dd>
+                  </div>
+                </dl>
+                <div className="notice-preview">
+                  <h3>Governed seller notice</h3>
+                  <strong>{reviewCase.decision.notice.title.en}</strong>
+                  <p>{reviewCase.decision.notice.explanation.en}</p>
+                  <strong lang="bn">{reviewCase.decision.notice.title.bn}</strong>
+                  <p lang="bn">{reviewCase.decision.notice.explanation.bn}</p>
+                </div>
+                <h3>Restricted internal note</h3>
+                <p>{reviewCase.decision.internalNote ?? "No restricted note recorded."}</p>
+              </section>
+            ) : null}
 
             <section className="operations-history" aria-labelledby="case-history-heading">
               <h2 id="case-history-heading">Audit and case history</h2>

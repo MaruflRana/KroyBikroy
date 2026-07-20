@@ -40,6 +40,13 @@ function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
 
+function isConcurrentIdempotencyRace(error: unknown): boolean {
+  return (
+    (error instanceof PublicApiException && error.getStatus() === 409) ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+  );
+}
+
 @Injectable()
 export class ListingReviewsService {
   constructor(
@@ -136,7 +143,7 @@ export class ListingReviewsService {
     const cases = await this.prisma.listingReviewCase.findMany({
       where: status ? { status: status as ListingReviewCaseStatus } : {},
       include: reviewCaseInclude,
-      orderBy: { createdAt: "asc" },
+      orderBy: { createdAt: "desc" },
       take: 100,
     });
     return {
@@ -181,150 +188,179 @@ export class ListingReviewsService {
     const key = this.idempotencyKey(keyValue);
     const expectedCaseVersion = this.expectedVersion(input);
     const hash = requestHash({ caseId, expectedCaseVersion });
+    if (command === "RELEASE_LISTING_REVIEW") {
+      await this.authorization.requireActiveRole(userId);
+    } else {
+      await this.authorization.requireActiveReviewer(userId);
+    }
     const replay = await this.replay(userId, command, key, hash);
     if (replay) return replay;
 
-    const outcome = await this.prisma.$transaction(async (transaction) => {
-      const role = await this.authorization.requireActiveRole(userId, transaction);
-      const reviewCase = await transaction.listingReviewCase.findUnique({
-        where: { id: caseId },
-        include: reviewCaseInclude,
-      });
-      if (!reviewCase) {
-        return fail(HttpStatus.NOT_FOUND, "review.case_not_found", "errors.review.caseNotFound");
-      }
-      if (command === "CLAIM_LISTING_REVIEW") {
-        await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
-      }
-      if (
-        command !== "CLAIM_LISTING_REVIEW" &&
-        reviewCase.assignedReviewerId !== userId &&
-        !(command === "RELEASE_LISTING_REVIEW" && role === "OPERATIONS_LEAD")
-      ) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.assignment_conflict",
-          "errors.review.assignmentConflict",
-          reviewCase.version,
-        );
-      }
-      const now = new Date();
-      const changed =
-        command === "CLAIM_LISTING_REVIEW"
-          ? await transaction.listingReviewCase.updateMany({
-              where: {
-                id: caseId,
-                status: "QUEUED",
-                assignedReviewerId: null,
-                version: expectedCaseVersion,
-              },
-              data: {
-                status: "CLAIMED",
-                assignedReviewerId: userId,
-                claimedAt: now,
-                version: { increment: 1 },
-              },
-            })
-          : command === "RELEASE_LISTING_REVIEW"
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const role =
+          command === "RELEASE_LISTING_REVIEW"
+            ? await this.authorization.requireActiveRole(userId, transaction)
+            : await this.authorization.requireActiveReviewer(userId, transaction);
+        const reviewCase = await transaction.listingReviewCase.findUnique({
+          where: { id: caseId },
+          include: reviewCaseInclude,
+        });
+        if (!reviewCase) {
+          return fail(HttpStatus.NOT_FOUND, "review.case_not_found", "errors.review.caseNotFound");
+        }
+        if (command === "CLAIM_LISTING_REVIEW") {
+          if (
+            reviewCase.listing.status !== "SUBMITTED" ||
+            reviewCase.submissionVersion.listingId !== reviewCase.listingId ||
+            reviewCase.submissionVersion.kind !== "SUBMISSION" ||
+            reviewCase.submissionVersion.version !== reviewCase.listing.version ||
+            reviewCase.submissionVersion.categoryVersionId !== reviewCase.listing.categoryVersionId
+          ) {
+            return fail(
+              HttpStatus.CONFLICT,
+              "review.submission_changed",
+              "errors.review.submissionChanged",
+              reviewCase.version,
+            );
+          }
+          await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
+        }
+        if (
+          command !== "CLAIM_LISTING_REVIEW" &&
+          reviewCase.assignedReviewerId !== userId &&
+          !(command === "RELEASE_LISTING_REVIEW" && role === "OPERATIONS_LEAD")
+        ) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.assignment_conflict",
+            "errors.review.assignmentConflict",
+            reviewCase.version,
+          );
+        }
+        const now = new Date();
+        const changed =
+          command === "CLAIM_LISTING_REVIEW"
             ? await transaction.listingReviewCase.updateMany({
                 where: {
                   id: caseId,
-                  status: "CLAIMED",
-                  version: expectedCaseVersion,
-                  ...(role === "OPERATIONS_LEAD" ? {} : { assignedReviewerId: userId }),
-                },
-                data: {
                   status: "QUEUED",
                   assignedReviewerId: null,
-                  claimedAt: null,
+                  version: expectedCaseVersion,
+                },
+                data: {
+                  status: "CLAIMED",
+                  assignedReviewerId: userId,
+                  claimedAt: now,
                   version: { increment: 1 },
                 },
               })
-            : await transaction.listingReviewCase.updateMany({
-                where: {
-                  id: caseId,
-                  status: "CLAIMED",
-                  assignedReviewerId: userId,
-                  version: expectedCaseVersion,
-                },
-                data: { status: "IN_REVIEW", startedAt: now, version: { increment: 1 } },
-              });
-      if (changed.count !== 1) {
-        const current = await transaction.listingReviewCase.findUniqueOrThrow({
-          where: { id: caseId },
-        });
-        return fail(
-          HttpStatus.CONFLICT,
-          command === "CLAIM_LISTING_REVIEW"
-            ? "review.case_already_claimed"
-            : "review.case_changed",
-          command === "CLAIM_LISTING_REVIEW"
-            ? "errors.review.caseAlreadyClaimed"
-            : "errors.review.caseChanged",
-          current.version,
-        );
-      }
-      if (command === "START_LISTING_REVIEW") {
-        await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
-        const listing = await transaction.listing.updateMany({
-          where: {
-            id: reviewCase.listingId,
-            status: "SUBMITTED",
-            version: reviewCase.submissionVersion.version,
-          },
-          data: { status: "IN_REVIEW" },
-        });
-        if (listing.count !== 1) {
+            : command === "RELEASE_LISTING_REVIEW"
+              ? await transaction.listingReviewCase.updateMany({
+                  where: {
+                    id: caseId,
+                    status: "CLAIMED",
+                    version: expectedCaseVersion,
+                    ...(role === "OPERATIONS_LEAD" ? {} : { assignedReviewerId: userId }),
+                  },
+                  data: {
+                    status: "QUEUED",
+                    assignedReviewerId: null,
+                    claimedAt: null,
+                    version: { increment: 1 },
+                  },
+                })
+              : await transaction.listingReviewCase.updateMany({
+                  where: {
+                    id: caseId,
+                    status: "CLAIMED",
+                    assignedReviewerId: userId,
+                    version: expectedCaseVersion,
+                  },
+                  data: { status: "IN_REVIEW", startedAt: now, version: { increment: 1 } },
+                });
+        if (changed.count !== 1) {
+          const current = await transaction.listingReviewCase.findUniqueOrThrow({
+            where: { id: caseId },
+          });
           return fail(
             HttpStatus.CONFLICT,
-            "review.submission_changed",
-            "errors.review.submissionChanged",
+            command === "CLAIM_LISTING_REVIEW"
+              ? "review.case_already_claimed"
+              : "review.case_changed",
+            command === "CLAIM_LISTING_REVIEW"
+              ? "errors.review.caseAlreadyClaimed"
+              : "errors.review.caseChanged",
+            current.version,
           );
         }
-      }
-      const action =
-        command === "CLAIM_LISTING_REVIEW"
-          ? "REVIEW_CASE_CLAIMED"
-          : command === "RELEASE_LISTING_REVIEW"
-            ? "REVIEW_CASE_RELEASED"
-            : "REVIEW_STARTED";
-      await transaction.auditEvent.create({
-        data: {
-          id: randomUUID(),
-          actorType: "OPERATIONS_USER",
-          actorId: userId,
-          action,
-          objectType: "LISTING_REVIEW_CASE",
-          objectId: caseId,
-          purpose: "LISTING_REVIEW",
-          outcome: "SUCCEEDED",
-          metadata: {
-            listingId: reviewCase.listingId,
-            submissionVersionId: reviewCase.submissionVersionId,
-            cycleNumber: reviewCase.cycleNumber,
-            previousCaseVersion: expectedCaseVersion,
-            resultingCaseVersion: expectedCaseVersion + 1,
+        if (command === "START_LISTING_REVIEW") {
+          await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
+          const listing = await transaction.listing.updateMany({
+            where: {
+              id: reviewCase.listingId,
+              status: "SUBMITTED",
+              version: reviewCase.submissionVersion.version,
+            },
+            data: { status: "IN_REVIEW" },
+          });
+          if (listing.count !== 1) {
+            return fail(
+              HttpStatus.CONFLICT,
+              "review.submission_changed",
+              "errors.review.submissionChanged",
+            );
+          }
+        }
+        const action =
+          command === "CLAIM_LISTING_REVIEW"
+            ? "REVIEW_CASE_CLAIMED"
+            : command === "RELEASE_LISTING_REVIEW"
+              ? "REVIEW_CASE_RELEASED"
+              : "REVIEW_STARTED";
+        await transaction.auditEvent.create({
+          data: {
+            id: randomUUID(),
+            actorType: "OPERATIONS_USER",
+            actorId: userId,
+            action,
+            objectType: "LISTING_REVIEW_CASE",
+            objectId: caseId,
+            purpose: "LISTING_REVIEW",
+            outcome: "SUCCEEDED",
+            metadata: {
+              listingId: reviewCase.listingId,
+              submissionVersionId: reviewCase.submissionVersionId,
+              cycleNumber: reviewCase.cycleNumber,
+              previousCaseVersion: expectedCaseVersion,
+              resultingCaseVersion: expectedCaseVersion + 1,
+            },
           },
-        },
+        });
+        const response = await this.detailWithRole(transaction, userId, caseId, role);
+        await transaction.idempotencyRecord.create({
+          data: {
+            id: randomUUID(),
+            userId,
+            command,
+            idempotencyKey: key,
+            requestHash: hash,
+            responseStatus: 200,
+            responseBody: json(response),
+            listingId: reviewCase.listingId,
+            reviewCaseId: caseId,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
+          },
+        });
+        return response;
       });
-      const response = await this.detailWithRole(transaction, userId, caseId, role);
-      await transaction.idempotencyRecord.create({
-        data: {
-          id: randomUUID(),
-          userId,
-          command,
-          idempotencyKey: key,
-          requestHash: hash,
-          responseStatus: 200,
-          responseBody: json(response),
-          listingId: reviewCase.listingId,
-          reviewCaseId: caseId,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
-        },
-      });
-      return response;
-    });
-    return outcome;
+    } catch (error) {
+      if (isConcurrentIdempotencyRace(error)) {
+        const concurrentReplay = await this.replay(userId, command, key, hash);
+        if (concurrentReplay) return concurrentReplay;
+      }
+      throw error;
+    }
   }
 
   claim(userId: string, caseId: string, key: string | undefined, input: unknown) {

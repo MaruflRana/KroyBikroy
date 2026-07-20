@@ -46,6 +46,13 @@ function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
 
+function isConcurrentIdempotencyRace(error: unknown): boolean {
+  return (
+    (error instanceof PublicApiException && error.getStatus() === 409) ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+  );
+}
+
 function versionSnapshot(
   source: Prisma.JsonValue,
   input: {
@@ -133,6 +140,26 @@ export class ListingReviewDecisionService {
     return value;
   }
 
+  private async replay(
+    userId: string,
+    command: string,
+    key: string,
+    hash: string,
+  ): Promise<ListingReviewCaseDto | null> {
+    const existing = await this.prisma.idempotencyRecord.findUnique({
+      where: { userId_command_idempotencyKey: { userId, command, idempotencyKey: key } },
+    });
+    if (!existing) return null;
+    if (existing.requestHash !== hash) {
+      return fail(
+        HttpStatus.CONFLICT,
+        "idempotency.payload_conflict",
+        "errors.idempotency.payloadConflict",
+      );
+    }
+    return existing.responseBody as unknown as ListingReviewCaseDto;
+  }
+
   async decide(
     userId: string,
     caseId: string,
@@ -143,331 +170,341 @@ export class ListingReviewDecisionService {
     const key = this.key(keyValue);
     const command = "DECIDE_LISTING_REVIEW";
     const hash = requestHash({ caseId, ...input });
-    const existing = await this.prisma.idempotencyRecord.findUnique({
-      where: { userId_command_idempotencyKey: { userId, command, idempotencyKey: key } },
-    });
-    if (existing) {
-      if (existing.requestHash !== hash) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "idempotency.payload_conflict",
-          "errors.idempotency.payloadConflict",
-        );
-      }
-      return existing.responseBody as unknown as ListingReviewCaseDto;
-    }
+    await this.authorization.requireActiveReviewer(userId);
+    const replay = await this.replay(userId, command, key, hash);
+    if (replay) return replay;
 
-    return this.prisma.$transaction(async (transaction) => {
-      const role = await this.authorization.requireActiveRole(userId, transaction);
-      const reviewCase = await transaction.listingReviewCase.findUnique({
-        where: { id: caseId },
-        include: reviewCaseInclude,
-      });
-      if (!reviewCase) {
-        return fail(HttpStatus.NOT_FOUND, "review.case_not_found", "errors.review.caseNotFound");
-      }
-      if (reviewCase.assignedReviewerId !== userId) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.assignment_conflict",
-          "errors.review.assignmentConflict",
-          reviewCase.version,
-        );
-      }
-      if (
-        reviewCase.submissionVersionId !== input.reviewedSubmissionVersionId ||
-        reviewCase.submissionVersion.version !== reviewCase.listing.version
-      ) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.submission_changed",
-          "errors.review.submissionChanged",
-          reviewCase.version,
-        );
-      }
-      if (reviewCase.status !== "IN_REVIEW" || reviewCase.version !== input.expectedCaseVersion) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.case_changed",
-          "errors.review.caseChanged",
-          reviewCase.version,
-        );
-      }
-      if (reviewCase.listing.status !== "IN_REVIEW") {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.submission_changed",
-          "errors.review.submissionChanged",
-          reviewCase.version,
-        );
-      }
-      await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
-
-      const reason = await transaction.listingReviewReasonDefinition.findFirst({
-        where: {
-          code: input.reasonCode,
-          active: true,
-          effectiveAt: { lte: new Date() },
-          retiredAt: null,
-        },
-        orderBy: { version: "desc" },
-      });
-      if (!reason) {
-        const known = await transaction.listingReviewReasonDefinition.count({
-          where: { code: input.reasonCode },
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const role = await this.authorization.requireActiveReviewer(userId, transaction);
+        const reviewCase = await transaction.listingReviewCase.findUnique({
+          where: { id: caseId },
+          include: reviewCaseInclude,
         });
-        return fail(
-          HttpStatus.BAD_REQUEST,
-          known > 0 ? "review.reason_inactive" : "review.reason_not_found",
-          known > 0 ? "errors.review.reasonInactive" : "errors.review.reasonNotFound",
-        );
-      }
-      let governed: ReturnType<typeof validateReviewDecision>;
-      try {
-        governed = validateReviewDecision(
-          {
-            code: reason.code,
-            outcome: reason.outcome,
-            active: reason.active,
-            internalNoteRequired: reason.internalNoteRequired,
-            titleEn: reason.titleEn,
-            titleBn: reason.titleBn,
-            explanationEn: reason.explanationEn,
-            explanationBn: reason.explanationBn,
-          },
-          { decisionType: input.decisionType, internalNote: input.internalNote },
-        );
-      } catch (error) {
-        if (error instanceof ReviewRuleError) {
-          return fail(HttpStatus.BAD_REQUEST, error.code, `errors.${error.code}`);
+        if (!reviewCase) {
+          return fail(HttpStatus.NOT_FOUND, "review.case_not_found", "errors.review.caseNotFound");
         }
-        throw error;
-      }
-
-      if (input.decisionType === "APPROVED") {
-        const activeCategory = await transaction.$queryRaw<{ id: string }[]>(
-          Prisma.sql`SELECT "id" FROM "Category" WHERE "id" = ${reviewCase.listing.categoryId} AND "active" = true FOR SHARE`,
-        );
-        const activeLocation = reviewCase.listing.publicLocationId
-          ? await transaction.$queryRaw<{ id: string }[]>(
-              Prisma.sql`SELECT "id" FROM "LocationNode" WHERE "id" = ${reviewCase.listing.publicLocationId} AND "active" = true FOR SHARE`,
-            )
-          : [];
-        if (activeCategory.length !== 1 || activeLocation.length !== 1) {
+        if (reviewCase.assignedReviewerId !== userId) {
           return fail(
             HttpStatus.CONFLICT,
-            "review.public_reference_inactive",
-            "errors.review.publicReferenceInactive",
+            "review.assignment_conflict",
+            "errors.review.assignmentConflict",
+            reviewCase.version,
           );
         }
-      }
+        if (
+          reviewCase.submissionVersionId !== input.reviewedSubmissionVersionId ||
+          reviewCase.submissionVersion.version !== reviewCase.listing.version ||
+          reviewCase.submissionVersion.categoryVersionId !== reviewCase.listing.categoryVersionId
+        ) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.submission_changed",
+            "errors.review.submissionChanged",
+            reviewCase.version,
+          );
+        }
+        if (reviewCase.status !== "IN_REVIEW" || reviewCase.version !== input.expectedCaseVersion) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.case_changed",
+            "errors.review.caseChanged",
+            reviewCase.version,
+          );
+        }
+        if (reviewCase.listing.status !== "IN_REVIEW") {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.submission_changed",
+            "errors.review.submissionChanged",
+            reviewCase.version,
+          );
+        }
+        await this.authorization.assertEligible(userId, reviewCase.listing, transaction, caseId);
 
-      const terminalStatus = input.decisionType;
-      const changedCase = await transaction.listingReviewCase.updateMany({
-        where: {
-          id: caseId,
-          status: "IN_REVIEW",
-          assignedReviewerId: userId,
-          version: input.expectedCaseVersion,
-          submissionVersionId: input.reviewedSubmissionVersionId,
-        },
-        data: { status: terminalStatus, completedAt: new Date(), version: { increment: 1 } },
-      });
-      if (changedCase.count !== 1) {
-        const current = await transaction.listingReviewCase.findUniqueOrThrow({
-          where: { id: caseId },
+        const reason = await transaction.listingReviewReasonDefinition.findFirst({
+          where: {
+            code: input.reasonCode,
+            active: true,
+            effectiveAt: { lte: new Date() },
+            retiredAt: null,
+          },
+          orderBy: { version: "desc" },
         });
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.case_changed",
-          "errors.review.caseChanged",
-          current.version,
-        );
-      }
+        if (!reason) {
+          const known = await transaction.listingReviewReasonDefinition.count({
+            where: { code: input.reasonCode },
+          });
+          return fail(
+            HttpStatus.BAD_REQUEST,
+            known > 0 ? "review.reason_inactive" : "review.reason_not_found",
+            known > 0 ? "errors.review.reasonInactive" : "errors.review.reasonNotFound",
+          );
+        }
+        let governed: ReturnType<typeof validateReviewDecision>;
+        try {
+          governed = validateReviewDecision(
+            {
+              code: reason.code,
+              outcome: reason.outcome,
+              active: reason.active,
+              internalNoteRequired: reason.internalNoteRequired,
+              titleEn: reason.titleEn,
+              titleBn: reason.titleBn,
+              explanationEn: reason.explanationEn,
+              explanationBn: reason.explanationBn,
+            },
+            { decisionType: input.decisionType, internalNote: input.internalNote },
+          );
+        } catch (error) {
+          if (error instanceof ReviewRuleError) {
+            return fail(HttpStatus.BAD_REQUEST, error.code, `errors.${error.code}`);
+          }
+          throw error;
+        }
 
-      const listingStatus =
-        input.decisionType === "APPROVED"
-          ? "PUBLISHED"
-          : input.decisionType === "REJECTED"
-            ? "REJECTED"
-            : "NEEDS_REVISION";
-      const listingChanged = await transaction.listing.updateMany({
-        where: {
-          id: reviewCase.listingId,
-          status: "IN_REVIEW",
-          version: reviewCase.submissionVersion.version,
-        },
-        data: {
-          status: listingStatus,
-          ...(input.decisionType === "NEEDS_REVISION" ? {} : { version: { increment: 1 } }),
-          ...(input.decisionType === "APPROVED"
-            ? { publishedAt: new Date(), freshnessAt: new Date() }
-            : {}),
-        },
-      });
-      if (listingChanged.count !== 1) {
-        return fail(
-          HttpStatus.CONFLICT,
-          "review.submission_changed",
-          "errors.review.submissionChanged",
-        );
-      }
-      const listing = await transaction.listing.findUniqueOrThrow({
-        where: { id: reviewCase.listingId },
-      });
+        if (input.decisionType === "APPROVED") {
+          const activeCategory = await transaction.$queryRaw<{ id: string }[]>(
+            Prisma.sql`SELECT "id" FROM "Category" WHERE "id" = ${reviewCase.listing.categoryId} AND "active" = true FOR SHARE`,
+          );
+          const activeCategoryVersion = await transaction.$queryRaw<{ id: string }[]>(
+            Prisma.sql`SELECT "id" FROM "CategoryVersion"
+            WHERE "id" = ${reviewCase.listing.categoryVersionId}
+              AND "categoryId" = ${reviewCase.listing.categoryId}
+              AND "active" = true
+            FOR SHARE`,
+          );
+          const activeLocation = reviewCase.listing.publicLocationId
+            ? await transaction.$queryRaw<{ id: string }[]>(
+                Prisma.sql`SELECT "id" FROM "LocationNode" WHERE "id" = ${reviewCase.listing.publicLocationId} AND "active" = true FOR SHARE`,
+              )
+            : [];
+          if (
+            activeCategory.length !== 1 ||
+            activeCategoryVersion.length !== 1 ||
+            activeLocation.length !== 1
+          ) {
+            return fail(
+              HttpStatus.CONFLICT,
+              "review.public_reference_inactive",
+              "errors.review.publicReferenceInactive",
+            );
+          }
+        }
 
-      let resultingListingVersionId: string | null = null;
-      if (input.decisionType !== "NEEDS_REVISION") {
-        resultingListingVersionId = randomUUID();
-        await transaction.listingVersion.create({
+        const terminalStatus = input.decisionType;
+        const changedCase = await transaction.listingReviewCase.updateMany({
+          where: {
+            id: caseId,
+            status: "IN_REVIEW",
+            assignedReviewerId: userId,
+            version: input.expectedCaseVersion,
+            submissionVersionId: input.reviewedSubmissionVersionId,
+          },
+          data: { status: terminalStatus, completedAt: new Date(), version: { increment: 1 } },
+        });
+        if (changedCase.count !== 1) {
+          const current = await transaction.listingReviewCase.findUniqueOrThrow({
+            where: { id: caseId },
+          });
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.case_changed",
+            "errors.review.caseChanged",
+            current.version,
+          );
+        }
+
+        const listingStatus =
+          input.decisionType === "APPROVED"
+            ? "PUBLISHED"
+            : input.decisionType === "REJECTED"
+              ? "REJECTED"
+              : "NEEDS_REVISION";
+        const listingChanged = await transaction.listing.updateMany({
+          where: {
+            id: reviewCase.listingId,
+            status: "IN_REVIEW",
+            version: reviewCase.submissionVersion.version,
+          },
           data: {
-            id: resultingListingVersionId,
-            listingId: listing.id,
-            version: listing.version,
-            kind: input.decisionType === "APPROVED" ? "REVIEW_APPROVAL" : "REVIEW_REJECTION",
-            categoryVersionId: listing.categoryVersionId,
-            snapshot: versionSnapshot(reviewCase.submissionVersion.snapshot, {
-              version: listing.version,
-              status: listingStatus as "REJECTED" | "PUBLISHED",
-              reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
-              reasonCode: governed.reasonCode,
-            }),
-            createdByUserId: userId,
+            status: listingStatus,
+            ...(input.decisionType === "NEEDS_REVISION" ? {} : { version: { increment: 1 } }),
+            ...(input.decisionType === "APPROVED"
+              ? { publishedAt: new Date(), freshnessAt: new Date() }
+              : {}),
           },
         });
-      }
-
-      const decisionId = randomUUID();
-      await transaction.listingReviewDecision.create({
-        data: {
-          id: decisionId,
-          caseId,
-          reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
-          decisionType: input.decisionType,
-          reasonDefinitionId: reason.id,
-          reviewerId: userId,
-          userNoticeTitleEn: governed.noticeEn.title,
-          userNoticeTitleBn: governed.noticeBn.title,
-          userNoticeExplanationEn: governed.noticeEn.explanation,
-          userNoticeExplanationBn: governed.noticeBn.explanation,
-          internalNote: governed.internalNote,
-          policyVersion: `listing-publication-checklist:${reason.version}`,
-          resultingListingVersionId,
-        },
-      });
-
-      if (input.decisionType !== "APPROVED") {
-        const removedProjection = await transaction.listingSearchDocument.deleteMany({
-          where: { listingId: listing.id },
+        if (listingChanged.count !== 1) {
+          return fail(
+            HttpStatus.CONFLICT,
+            "review.submission_changed",
+            "errors.review.submissionChanged",
+          );
+        }
+        const listing = await transaction.listing.findUniqueOrThrow({
+          where: { id: reviewCase.listingId },
         });
-        if (removedProjection.count > 0) {
-          await transaction.auditEvent.create({
+
+        let resultingListingVersionId: string | null = null;
+        if (input.decisionType !== "NEEDS_REVISION") {
+          resultingListingVersionId = randomUUID();
+          await transaction.listingVersion.create({
             data: {
-              id: randomUUID(),
-              actorType: "SYSTEM",
-              action: "PUBLIC_PROJECTION_REMOVED",
-              objectType: "LISTING",
-              objectId: listing.id,
-              purpose: "PUBLIC_SEARCH_PROJECTION",
-              outcome: "SUCCEEDED",
-              metadata: {
-                listingVersion: listing.version,
-                reason: input.decisionType,
-                reviewCaseId: caseId,
-              },
+              id: resultingListingVersionId,
+              listingId: listing.id,
+              version: listing.version,
+              kind: input.decisionType === "APPROVED" ? "REVIEW_APPROVAL" : "REVIEW_REJECTION",
+              categoryVersionId: listing.categoryVersionId,
+              snapshot: versionSnapshot(reviewCase.submissionVersion.snapshot, {
+                version: listing.version,
+                status: listingStatus as "REJECTED" | "PUBLISHED",
+                reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
+                reasonCode: governed.reasonCode,
+              }),
+              createdByUserId: userId,
             },
           });
         }
-      }
-      const eventType =
-        input.decisionType === "APPROVED"
-          ? "listing.published.v1"
-          : input.decisionType === "REJECTED"
-            ? "listing.rejected.v1"
-            : "listing.revision_requested.v1";
-      await transaction.outboxEvent.create({
-        data: {
-          id: randomUUID(),
-          aggregateType:
-            input.decisionType === "APPROVED" ? "LISTING_VERSION" : "LISTING_REVIEW_DECISION",
-          aggregateId: resultingListingVersionId ?? decisionId,
-          eventType,
-          payload: {
-            listingId: listing.id,
-            listingVersion: listing.version,
-            reviewCaseId: caseId,
+
+        const decisionId = randomUUID();
+        await transaction.listingReviewDecision.create({
+          data: {
+            id: decisionId,
+            caseId,
             reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
-            decisionId,
             decisionType: input.decisionType,
+            reasonDefinitionId: reason.id,
+            reviewerId: userId,
+            userNoticeTitleEn: governed.noticeEn.title,
+            userNoticeTitleBn: governed.noticeBn.title,
+            userNoticeExplanationEn: governed.noticeEn.explanation,
+            userNoticeExplanationBn: governed.noticeBn.explanation,
+            internalNote: governed.internalNote,
+            policyVersion: `listing-publication-checklist:${reason.version}`,
             resultingListingVersionId,
           },
-          listingId: listing.id,
-        },
-      });
+        });
 
-      const action =
-        input.decisionType === "APPROVED"
-          ? "LISTING_APPROVED"
-          : input.decisionType === "REJECTED"
-            ? "LISTING_REJECTED"
-            : "REVISION_REQUESTED";
-      await transaction.auditEvent.create({
-        data: {
-          id: randomUUID(),
-          actorType: "OPERATIONS_USER",
-          actorId: userId,
-          action,
-          objectType: "LISTING_REVIEW_CASE",
-          objectId: caseId,
-          purpose: "LISTING_REVIEW",
-          outcome: "SUCCEEDED",
-          metadata: {
+        if (input.decisionType !== "APPROVED") {
+          const removedProjection = await transaction.listingSearchDocument.deleteMany({
+            where: { listingId: listing.id },
+          });
+          if (removedProjection.count > 0) {
+            await transaction.auditEvent.create({
+              data: {
+                id: randomUUID(),
+                actorType: "SYSTEM",
+                action: "PUBLIC_PROJECTION_REMOVED",
+                objectType: "LISTING",
+                objectId: listing.id,
+                purpose: "PUBLIC_SEARCH_PROJECTION",
+                outcome: "SUCCEEDED",
+                metadata: {
+                  listingVersion: listing.version,
+                  reason: input.decisionType,
+                  reviewCaseId: caseId,
+                },
+              },
+            });
+          }
+        }
+        const eventType =
+          input.decisionType === "APPROVED"
+            ? "listing.published.v1"
+            : input.decisionType === "REJECTED"
+              ? "listing.rejected.v1"
+              : "listing.revision_requested.v1";
+        await transaction.outboxEvent.create({
+          data: {
+            id: randomUUID(),
+            aggregateType:
+              input.decisionType === "APPROVED" ? "LISTING_VERSION" : "LISTING_REVIEW_DECISION",
+            aggregateId: resultingListingVersionId ?? decisionId,
+            eventType,
+            payload: {
+              listingId: listing.id,
+              listingVersion: listing.version,
+              reviewCaseId: caseId,
+              reviewedSubmissionVersionId: input.reviewedSubmissionVersionId,
+              decisionId,
+              decisionType: input.decisionType,
+              resultingListingVersionId,
+            },
             listingId: listing.id,
-            listingVersion: listing.version,
-            submissionVersionId: input.reviewedSubmissionVersionId,
-            cycleNumber: reviewCase.cycleNumber,
-            caseVersion: input.expectedCaseVersion + 1,
-            decisionType: input.decisionType,
-            reasonCode: governed.reasonCode,
           },
-        },
-      });
-      if (input.decisionType === "APPROVED") {
+        });
+
+        const action =
+          input.decisionType === "APPROVED"
+            ? "LISTING_APPROVED"
+            : input.decisionType === "REJECTED"
+              ? "LISTING_REJECTED"
+              : "REVISION_REQUESTED";
         await transaction.auditEvent.create({
           data: {
             id: randomUUID(),
             actorType: "OPERATIONS_USER",
             actorId: userId,
-            action: "LISTING_PUBLISHED",
-            objectType: "LISTING",
-            objectId: listing.id,
-            purpose: "CONTROLLED_PUBLICATION",
-            outcome: "PROJECTION_PENDING",
+            action,
+            objectType: "LISTING_REVIEW_CASE",
+            objectId: caseId,
+            purpose: "LISTING_REVIEW",
+            outcome: "SUCCEEDED",
             metadata: {
+              listingId: listing.id,
               listingVersion: listing.version,
               submissionVersionId: input.reviewedSubmissionVersionId,
-              reviewCaseId: caseId,
+              cycleNumber: reviewCase.cycleNumber,
+              caseVersion: input.expectedCaseVersion + 1,
+              decisionType: input.decisionType,
+              reasonCode: governed.reasonCode,
             },
           },
         });
-      }
+        if (input.decisionType === "APPROVED") {
+          await transaction.auditEvent.create({
+            data: {
+              id: randomUUID(),
+              actorType: "OPERATIONS_USER",
+              actorId: userId,
+              action: "LISTING_PUBLISHED",
+              objectType: "LISTING",
+              objectId: listing.id,
+              purpose: "CONTROLLED_PUBLICATION",
+              outcome: "PROJECTION_PENDING",
+              metadata: {
+                listingVersion: listing.version,
+                submissionVersionId: input.reviewedSubmissionVersionId,
+                reviewCaseId: caseId,
+              },
+            },
+          });
+        }
 
-      const response = await this.reviews.detailWithRole(transaction, userId, caseId, role);
-      await transaction.idempotencyRecord.create({
-        data: {
-          id: randomUUID(),
-          userId,
-          command,
-          idempotencyKey: key,
-          requestHash: hash,
-          responseStatus: 200,
-          responseBody: json(response),
-          listingId: listing.id,
-          reviewCaseId: caseId,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
-        },
+        const response = await this.reviews.detailWithRole(transaction, userId, caseId, role);
+        await transaction.idempotencyRecord.create({
+          data: {
+            id: randomUUID(),
+            userId,
+            command,
+            idempotencyKey: key,
+            requestHash: hash,
+            responseStatus: 200,
+            responseBody: json(response),
+            listingId: listing.id,
+            reviewCaseId: caseId,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
+          },
+        });
+        return response;
       });
-      return response;
-    });
+    } catch (error) {
+      if (isConcurrentIdempotencyRace(error)) {
+        const concurrentReplay = await this.replay(userId, command, key, hash);
+        if (concurrentReplay) return concurrentReplay;
+      }
+      throw error;
+    }
   }
 }

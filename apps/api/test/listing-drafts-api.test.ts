@@ -1,6 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -609,6 +609,94 @@ describe("guided listing draft API", () => {
         where: { userId: actor.userId, command: "SUBMIT_LISTING", idempotencyKey: { in: keys } },
       }),
     ).toBe(2);
+  });
+
+  it("hydrates preserved Slice 2 create and submit idempotency responses", async () => {
+    const actor = await seller(220);
+    const createKey = randomUUID();
+    const created = await createDraft(actor.headers, createKey).expect(201);
+    const submittedVersion = await completeDraft(
+      actor.headers,
+      created.body.id,
+      `Synthetic legacy replay ${randomUUID()}`,
+    );
+    const submitKey = randomUUID();
+    const submitted = await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: submittedVersion })
+      .expect(200);
+
+    const slice3Fields = new Set([
+      "currentCycleNumber",
+      "permittedActions",
+      "publicationProcessingState",
+      "latestReviewNotice",
+      "publicSlug",
+      "appealAvailable",
+    ]);
+    const legacyCreate = Object.fromEntries(
+      Object.entries(created.body).filter(([field]) => !slice3Fields.has(field)),
+    );
+    const legacySubmit = Object.fromEntries(
+      Object.entries(submitted.body).filter(([field]) => !slice3Fields.has(field)),
+    );
+    await prisma.idempotencyRecord.update({
+      where: {
+        userId_command_idempotencyKey: {
+          userId: actor.userId,
+          command: "CREATE_LISTING_DRAFT",
+          idempotencyKey: createKey,
+        },
+      },
+      data: { responseBody: legacyCreate as Prisma.InputJsonValue },
+    });
+    await prisma.idempotencyRecord.update({
+      where: {
+        userId_command_idempotencyKey: {
+          userId: actor.userId,
+          command: "SUBMIT_LISTING",
+          idempotencyKey: submitKey,
+        },
+      },
+      data: { responseBody: legacySubmit as Prisma.InputJsonValue },
+    });
+    await prisma.listingReviewCase.updateMany({
+      where: { listingId: created.body.id },
+      data: { cycleNumber: 2 },
+    });
+
+    const replayedCreate = await createDraft(actor.headers, createKey).expect(201);
+    expect(replayedCreate.body).toMatchObject({
+      id: created.body.id,
+      version: created.body.version,
+      status: "DRAFT",
+      currentCycleNumber: null,
+      permittedActions: ["EDIT", "PREVIEW", "SUBMIT"],
+      publicationProcessingState: "NOT_APPLICABLE",
+      latestReviewNotice: null,
+      publicSlug: null,
+      appealAvailable: false,
+    });
+
+    const replayedSubmit = await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
+      .set(actor.headers)
+      .set("idempotency-key", submitKey)
+      .send({ expectedVersion: submittedVersion })
+      .expect(200);
+    expect(replayedSubmit.body).toMatchObject({
+      id: created.body.id,
+      version: submitted.body.version,
+      status: "SUBMITTED",
+      currentCycleNumber: 1,
+      permittedActions: [],
+      publicationProcessingState: "NOT_APPLICABLE",
+      latestReviewNotice: null,
+      publicSlug: null,
+      appealAvailable: false,
+    });
   });
 
   it("submits atomically and keeps DRAFT and SUBMITTED listings non-public", async () => {

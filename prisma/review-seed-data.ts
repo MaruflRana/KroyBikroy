@@ -158,7 +158,7 @@ export const operationalAccountSeeds: {
   id: string;
   displayName: string;
   preferredLocale: "EN" | "BN";
-  accountPath: "INDIVIDUAL";
+  accountPath: "INDIVIDUAL" | "INDIVIDUAL_SELLER";
   onboardingCompletedAt: Date;
   syntheticPhoneE164: string;
   phoneIdentityId: string;
@@ -168,7 +168,7 @@ export const operationalAccountSeeds: {
     id: "demo-account-listing-reviewer",
     displayName: "Demonstration listing reviewer",
     preferredLocale: "EN",
-    accountPath: "INDIVIDUAL",
+    accountPath: "INDIVIDUAL_SELLER",
     onboardingCompletedAt: EFFECTIVE_AT,
     syntheticPhoneE164: "+8801700000301",
     phoneIdentityId: "demo-phone-listing-reviewer",

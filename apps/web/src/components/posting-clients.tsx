@@ -10,6 +10,7 @@ import { Money } from "@kroybikroy/ui";
 
 import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
 import { privateCopy } from "../lib/private-copy";
+import { listingStatusRoute } from "../lib/listing-status-route";
 import { signInHref } from "../lib/return-to";
 
 const intentLabels = {
@@ -395,7 +396,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       ]);
       if (loadedDraft.status !== "DRAFT" && loadedDraft.status !== "NEEDS_REVISION") {
         if (discardRecovery) clearDraftRecovery();
-        router.replace(`/post/${draftId}/submitted?lang=${locale}`);
+        router.replace(listingStatusRoute(draftId, locale, loadedDraft.status));
         return;
       }
       const serverForm = formFromDraft(loadedDraft);
@@ -989,7 +990,7 @@ export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: 
     void privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
       .then((loaded) => {
         if (loaded.status !== "SUBMITTED") {
-          router.replace(`/post/${encodeURIComponent(draftId)}?lang=${locale}`);
+          router.replace(listingStatusRoute(draftId, locale, loaded.status));
           return;
         }
         setDraft(loaded);

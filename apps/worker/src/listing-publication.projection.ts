@@ -45,6 +45,7 @@ export function buildPublicSearchProjection(input: {
   listingVersion: number;
   freshnessAt: Date;
   categorySchema: unknown;
+  canonicalLocationIds: string[];
   snapshot: unknown;
 }) {
   if (!record(input.snapshot) || input.snapshot.listingId !== input.listingId) {
@@ -68,6 +69,10 @@ export function buildPublicSearchProjection(input: {
     !record(location.label) ||
     typeof location.label.en !== "string" ||
     typeof location.label.bn !== "string" ||
+    input.canonicalLocationIds.length === 0 ||
+    input.canonicalLocationIds.length > 20 ||
+    input.canonicalLocationIds.some((id) => typeof id !== "string" || id.length === 0) ||
+    input.canonicalLocationIds.at(-1) !== location.id ||
     typeof input.snapshot.sellerType !== "string" ||
     !sellerTypes.has(input.snapshot.sellerType as SellerType)
   ) {
@@ -82,7 +87,7 @@ export function buildPublicSearchProjection(input: {
     listingVersion: input.listingVersion,
     categoryId: input.snapshot.categoryId,
     categoryVersionId: input.snapshot.categoryVersionId,
-    canonicalLocationIds: [location.id],
+    canonicalLocationIds: [...input.canonicalLocationIds],
     titleEn: title.en,
     titleBn: title.bn,
     normalizedTerms: normalizedTerms(title.en, title.bn),

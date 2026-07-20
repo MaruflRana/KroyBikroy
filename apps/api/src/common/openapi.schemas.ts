@@ -193,6 +193,18 @@ const categorySchema: SchemaObject = {
   },
 };
 
+const reviewCategorySchema: SchemaObject = {
+  type: "object",
+  required: ["id", "slug", "label", "versionId"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "string" },
+    slug: { type: "string" },
+    label: localizedTextSchema,
+    versionId: { type: "string" },
+  },
+};
+
 const locationSchema: SchemaObject = {
   type: "object",
   required: ["id", "label", "approximate"],
@@ -424,7 +436,7 @@ const reviewSnapshotSchema: SchemaObject = {
     intent: { type: "string", enum: ["BUY", "RENT", "SERVICE", "JOB"] },
     title: localizedTextSchema,
     description: localizedTextSchema,
-    category: categorySchema,
+    category: reviewCategorySchema,
     price: listingPriceSchema,
     publicLocation: locationSchema,
     publicAttributes: publicAttributesSchema,
@@ -459,7 +471,7 @@ const reviewQueueItemSchema: SchemaObject = {
     version: { type: "integer", minimum: 1 },
     assignedToCurrentActor: { type: "boolean" },
     title: localizedTextSchema,
-    category: categorySchema,
+    category: reviewCategorySchema,
     publicLocation: locationSchema,
     sellerType: { type: "string", enum: ["INDIVIDUAL", "BUSINESS"] },
     createdAt: { type: "string", format: "date-time" },

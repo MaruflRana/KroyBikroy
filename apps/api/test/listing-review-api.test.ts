@@ -1,6 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -95,6 +95,23 @@ describe("operations listing review API", () => {
     return actor;
   }
 
+  async function operationsLead(suffix: number) {
+    const actor = await signIn(phoneFor(suffix));
+    await prisma.operationalRoleAssignment.upsert({
+      where: {
+        userId_role: { userId: actor.userId, role: "OPERATIONS_LEAD" },
+      },
+      create: {
+        id: randomUUID(),
+        userId: actor.userId,
+        role: "OPERATIONS_LEAD",
+        status: "ACTIVE",
+      },
+      update: { status: "ACTIVE", revokedAt: null },
+    });
+    return actor;
+  }
+
   async function submitListing(suffix: number) {
     const actor = await seller(suffix);
     const created = await request(app.getHttpServer())
@@ -121,16 +138,21 @@ describe("operations listing review API", () => {
         },
       })
       .expect(200);
-    await request(app.getHttpServer())
+    const submitted = await request(app.getHttpServer())
       .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
       .set(actor.headers)
       .set("idempotency-key", randomUUID())
       .send({ expectedVersion: saved.body.version })
       .expect(200);
+    expect(submitted.body).toMatchObject({
+      status: "SUBMITTED",
+      currentCycleNumber: 1,
+      latestReviewNotice: null,
+    });
     const reviewCase = await prisma.listingReviewCase.findFirstOrThrow({
       where: { listingId: created.body.id },
     });
-    return { seller: actor, listingId: created.body.id as string, reviewCase };
+    return { seller: actor, listingId: created.body.id as string, reviewCase, submitted };
   }
 
   function claim(
@@ -196,6 +218,80 @@ describe("operations listing review API", () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
+  it("orders the bounded review queue newest first", async () => {
+    const older = await submitListing(435);
+    const newer = await submitListing(436);
+    const actor = await reviewer(437);
+    await prisma.listingReviewCase.update({
+      where: { id: older.reviewCase.id },
+      data: { createdAt: new Date("2099-01-01T00:00:00.000Z") },
+    });
+    await prisma.listingReviewCase.update({
+      where: { id: newer.reviewCase.id },
+      data: { createdAt: new Date("2100-01-01T00:00:00.000Z") },
+    });
+
+    const queue = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews?status=QUEUED")
+      .set("Cookie", actor.headers.Cookie)
+      .expect(200);
+    const ids = queue.body.items.map(({ id }: { id: string }) => id);
+    expect(ids.indexOf(newer.reviewCase.id)).toBeLessThan(ids.indexOf(older.reviewCase.id));
+  });
+
+  it("rejects submission when the exact pinned category version is inactive", async () => {
+    const actor = await seller(438);
+    const created = await request(app.getHttpServer())
+      .post("/api/v1/listing-drafts")
+      .set(actor.headers)
+      .set("idempotency-key", randomUUID())
+      .send({ intent: "RENT", categoryId: "cat-property-rent" })
+      .expect(201);
+    const saved = await request(app.getHttpServer())
+      .patch(`/api/v1/listing-drafts/${created.body.id}`)
+      .set(actor.headers)
+      .send({
+        expectedVersion: created.body.version,
+        titleEn: `Synthetic retired category version ${randomUUID()}`,
+        descriptionEn: "A complete synthetic listing pinned to a retired category version.",
+        priceAmountMinor: 2_300_000,
+        pricePeriod: "MONTH",
+        publicLocationId: "loc-uttara",
+        publicAttributes: {
+          propertyType: "Apartment",
+          bedrooms: 2,
+          bathrooms: 1,
+          sizeSqft: 910,
+        },
+      })
+      .expect(200);
+
+    await prisma.categoryVersion.update({
+      where: { id: saved.body.category.versionId as string },
+      data: { active: false },
+    });
+    try {
+      const denied = await request(app.getHttpServer())
+        .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
+        .set(actor.headers)
+        .set("idempotency-key", randomUUID())
+        .send({ expectedVersion: saved.body.version })
+        .expect(400);
+      expect(denied.body.error.code).toBe("listing.category_inactive");
+      expect(
+        await prisma.listing.findUniqueOrThrow({ where: { id: created.body.id as string } }),
+      ).toMatchObject({ status: "DRAFT", version: saved.body.version });
+      expect(
+        await prisma.listingReviewCase.count({ where: { listingId: created.body.id as string } }),
+      ).toBe(0);
+    } finally {
+      await prisma.categoryVersion.update({
+        where: { id: saved.body.category.versionId as string },
+        data: { active: true },
+      });
+    }
+  });
+
   it("denies a reviewer from claiming their own listing", async () => {
     const submitted = await submitListing(403);
     await prisma.operationalRoleAssignment.create({
@@ -216,6 +312,16 @@ describe("operations listing review API", () => {
     expect(
       await prisma.listingReviewCase.findUniqueOrThrow({ where: { id: submitted.reviewCase.id } }),
     ).toMatchObject({ status: "QUEUED", assignedReviewerId: null, version: 1 });
+    expect(
+      await prisma.auditEvent.count({
+        where: {
+          actorId: submitted.seller.userId,
+          action: "REVIEW_ACCESS_DENIED",
+          objectType: "LISTING_REVIEW_CASE",
+          objectId: submitted.reviewCase.id,
+        },
+      }),
+    ).toBe(1);
   });
 
   it("denies a reviewer who is a member of the listing owner organisation", async () => {
@@ -324,6 +430,54 @@ describe("operations listing review API", () => {
     ).toMatchObject({ status: "IN_REVIEW" });
   });
 
+  it("replays concurrent identical claims for the same reviewer and idempotency key", async () => {
+    const submitted = await submitListing(429);
+    const actor = await reviewer(430);
+    const key = randomUUID();
+
+    const attempts = await Promise.all([
+      claim(actor.headers, submitted.reviewCase.id, submitted.reviewCase.version, key),
+      claim(actor.headers, submitted.reviewCase.id, submitted.reviewCase.version, key),
+    ]);
+
+    expect(attempts.map(({ status }) => status)).toEqual([200, 200]);
+    expect(attempts[0]?.body).toEqual(attempts[1]?.body);
+    expect(
+      await prisma.idempotencyRecord.count({
+        where: {
+          userId: actor.userId,
+          command: "CLAIM_LISTING_REVIEW",
+          idempotencyKey: key,
+        },
+      }),
+    ).toBe(1);
+    expect(
+      await prisma.auditEvent.count({
+        where: { action: "REVIEW_CASE_CLAIMED", objectId: submitted.reviewCase.id },
+      }),
+    ).toBe(1);
+  });
+
+  it("rejects claiming a case whose submission no longer matches the listing", async () => {
+    const submitted = await submitListing(431);
+    const actor = await reviewer(432);
+    await prisma.listing.update({
+      where: { id: submitted.listingId },
+      data: { version: { increment: 1 } },
+    });
+
+    const denied = await claim(
+      actor.headers,
+      submitted.reviewCase.id,
+      submitted.reviewCase.version,
+    ).expect(409);
+
+    expect(denied.body.error.code).toBe("review.submission_changed");
+    expect(
+      await prisma.listingReviewCase.findUniqueOrThrow({ where: { id: submitted.reviewCase.id } }),
+    ).toMatchObject({ status: "QUEUED", assignedReviewerId: null, version: 1 });
+  });
+
   it("releases a claimed case and prevents the released reviewer from starting", async () => {
     const submitted = await submitListing(407);
     const actor = await reviewer(408);
@@ -361,7 +515,7 @@ describe("operations listing review API", () => {
       reasonCode: "REVIEW_CHECKLIST_COMPLETED",
       internalNote: "restricted checklist context",
     }).expect(403);
-    expect(deniedDecision.body.error.code).toBe("review.role_required");
+    expect(deniedDecision.body.error.code).toBe("review.reviewer_role_required");
     expect(
       await prisma.listingReviewDecision.count({ where: { caseId: review.reviewCase.id } }),
     ).toBe(0);
@@ -373,6 +527,116 @@ describe("operations listing review API", () => {
     ).toMatchObject({
       status: "IN_REVIEW",
     });
+    expect(
+      await prisma.auditEvent.count({
+        where: { actorId: review.reviewer.userId, action: "REVIEW_ACCESS_DENIED" },
+      }),
+    ).toBe(1);
+  });
+
+  it("does not replay a review mutation after the reviewer role is revoked", async () => {
+    const submitted = await submitListing(421);
+    const actor = await reviewer(422);
+    const key = randomUUID();
+    await claim(actor.headers, submitted.reviewCase.id, 1, key).expect(200);
+    await prisma.operationalRoleAssignment.update({
+      where: { userId_role: { userId: actor.userId, role: "LISTING_REVIEWER" } },
+      data: { status: "REVOKED", revokedAt: new Date() },
+    });
+
+    const deniedReplay = await claim(actor.headers, submitted.reviewCase.id, 1, key).expect(403);
+    expect(deniedReplay.body.error.code).toBe("review.reviewer_role_required");
+  });
+
+  it("does not replay a decision or its restricted note after the reviewer role is revoked", async () => {
+    const review = await startReview(427, 428);
+    const key = randomUUID();
+    const body = {
+      expectedCaseVersion: review.started.body.version,
+      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+      decisionType: "NEEDS_REVISION",
+      reasonCode: "INCOMPLETE_REQUIRED_FACTS",
+      internalNote: "Restricted replay context must stay inaccessible after revocation.",
+    };
+    await decide(review.reviewer.headers, review.reviewCase.id, body, key).expect(200);
+    await prisma.operationalRoleAssignment.update({
+      where: {
+        userId_role: { userId: review.reviewer.userId, role: "LISTING_REVIEWER" },
+      },
+      data: { status: "REVOKED", revokedAt: new Date() },
+    });
+
+    const deniedReplay = await decide(
+      review.reviewer.headers,
+      review.reviewCase.id,
+      body,
+      key,
+    ).expect(403);
+    expect(deniedReplay.body.error.code).toBe("review.reviewer_role_required");
+    expect(JSON.stringify(deniedReplay.body)).not.toContain(body.internalNote);
+  });
+
+  it("allows an operations lead to inspect and release but not perform reviewer actions", async () => {
+    const claimedListing = await submitListing(423);
+    const queuedListing = await submitListing(424);
+    const actor = await reviewer(425);
+    const claimed = await claim(actor.headers, claimedListing.reviewCase.id, 1).expect(200);
+    const lead = await operationsLead(426);
+
+    const queue = await request(app.getHttpServer())
+      .get("/api/v1/ops/listing-reviews")
+      .set("Cookie", lead.headers.Cookie)
+      .expect(200);
+    expect(queue.body.activeRole).toBe("OPERATIONS_LEAD");
+
+    const deniedClaim = await claim(
+      lead.headers,
+      queuedListing.reviewCase.id,
+      queuedListing.reviewCase.version,
+    ).expect(403);
+    expect(deniedClaim.body.error.code).toBe("review.reviewer_role_required");
+
+    const leadAssignedCase = await prisma.listingReviewCase.update({
+      where: { id: queuedListing.reviewCase.id },
+      data: {
+        status: "CLAIMED",
+        assignedReviewerId: lead.userId,
+        claimedAt: new Date(),
+        version: { increment: 1 },
+      },
+    });
+    const deniedStart = await request(app.getHttpServer())
+      .post(`/api/v1/ops/listing-reviews/${leadAssignedCase.id}/start`)
+      .set(lead.headers)
+      .set("idempotency-key", randomUUID())
+      .send({ expectedCaseVersion: leadAssignedCase.version })
+      .expect(403);
+    expect(deniedStart.body.error.code).toBe("review.reviewer_role_required");
+
+    const leadAssignedInReview = await prisma.listingReviewCase.update({
+      where: { id: leadAssignedCase.id },
+      data: { status: "IN_REVIEW", startedAt: new Date(), version: { increment: 1 } },
+    });
+    await prisma.listing.update({
+      where: { id: queuedListing.listingId },
+      data: { status: "IN_REVIEW" },
+    });
+    const deniedDecision = await decide(lead.headers, leadAssignedInReview.id, {
+      expectedCaseVersion: leadAssignedInReview.version,
+      reviewedSubmissionVersionId: leadAssignedInReview.submissionVersionId,
+      decisionType: "APPROVED",
+      reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+      internalNote: "Restricted lead-only denial context.",
+    }).expect(403);
+    expect(deniedDecision.body.error.code).toBe("review.reviewer_role_required");
+
+    const released = await request(app.getHttpServer())
+      .post(`/api/v1/ops/listing-reviews/${claimedListing.reviewCase.id}/release`)
+      .set(lead.headers)
+      .set("idempotency-key", randomUUID())
+      .send({ expectedCaseVersion: claimed.body.version })
+      .expect(200);
+    expect(released.body).toMatchObject({ status: "QUEUED", activeRole: "OPERATIONS_LEAD" });
   });
 
   it("validates governed decisions and preserves revision history through a new cycle", async () => {
@@ -520,13 +784,26 @@ describe("operations listing review API", () => {
       }),
     ).toMatchObject({ kind: "REVISION_SAVE" });
 
+    const resubmitKey = randomUUID();
     const resubmitted = await request(app.getHttpServer())
       .post(`/api/v1/listing-drafts/${review.listingId}/resubmit`)
       .set(review.seller.headers)
-      .set("idempotency-key", randomUUID())
+      .set("idempotency-key", resubmitKey)
       .send({ expectedVersion: saved.body.version })
       .expect(200);
-    expect(resubmitted.body).toMatchObject({ status: "SUBMITTED", version: 5 });
+    expect(resubmitted.body).toMatchObject({
+      status: "SUBMITTED",
+      version: 5,
+      currentCycleNumber: 2,
+      latestReviewNotice: null,
+    });
+    const replayedResubmission = await request(app.getHttpServer())
+      .post(`/api/v1/listing-drafts/${review.listingId}/resubmit`)
+      .set(review.seller.headers)
+      .set("idempotency-key", resubmitKey)
+      .send({ expectedVersion: saved.body.version })
+      .expect(200);
+    expect(replayedResubmission.body).toEqual(resubmitted.body);
     const cases = await prisma.listingReviewCase.findMany({
       where: { listingId: review.listingId },
       include: { decision: true, submissionVersion: true },
@@ -537,6 +814,38 @@ describe("operations listing review API", () => {
     expect(cases[0]?.decision).toMatchObject({ decisionType: "NEEDS_REVISION" });
     expect(cases[1]).toMatchObject({ status: "QUEUED", cycleNumber: 2 });
     expect(cases[1]?.submissionVersion).toMatchObject({ kind: "SUBMISSION", version: 5 });
+  });
+
+  it("replays concurrent identical review decisions for the same idempotency key", async () => {
+    const review = await startReview(433, 434);
+    const key = randomUUID();
+    const body = {
+      expectedCaseVersion: review.started.body.version,
+      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+      decisionType: "NEEDS_REVISION",
+      reasonCode: "INCOMPLETE_REQUIRED_FACTS",
+      internalNote: null,
+    };
+
+    const attempts = await Promise.all([
+      decide(review.reviewer.headers, review.reviewCase.id, body, key),
+      decide(review.reviewer.headers, review.reviewCase.id, body, key),
+    ]);
+
+    expect(attempts.map(({ status }) => status)).toEqual([200, 200]);
+    expect(attempts[0]?.body).toEqual(attempts[1]?.body);
+    expect(
+      await prisma.listingReviewDecision.count({ where: { caseId: review.reviewCase.id } }),
+    ).toBe(1);
+    expect(
+      await prisma.idempotencyRecord.count({
+        where: {
+          userId: review.reviewer.userId,
+          command: "DECIDE_LISTING_REVIEW",
+          idempotencyKey: key,
+        },
+      }),
+    ).toBe(1);
   });
 
   it("approves only the exact reviewed version and leaves projection work to the worker", async () => {
@@ -609,6 +918,13 @@ describe("operations listing review API", () => {
       publicationState: "PUBLISHED",
       categoryId: listing.categoryId,
       categoryVersionId: listing.categoryVersionId,
+      canonicalLocationIds: [
+        "loc-bangladesh",
+        "loc-dhaka-division",
+        "loc-dhaka-district",
+        "loc-dhaka-city",
+        "loc-uttara",
+      ],
     });
     expect(
       JSON.stringify(projection, (_, value) => (typeof value === "bigint" ? String(value) : value)),
@@ -639,34 +955,46 @@ describe("operations listing review API", () => {
     expect(search.body.items).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: review.listingId })]),
     );
+    const parentLocationSearch = await request(app.getHttpServer())
+      .get("/api/v1/search")
+      .query({ q: listing.titleEn, location: "loc-dhaka-city" })
+      .expect(200);
+    expect(parentLocationSearch.body.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: review.listingId })]),
+    );
   });
 
-  it("rolls back approval atomically when the immutable publication version cannot be created", async () => {
-    const review = await startReview(419, 420);
-    const listingBefore = await prisma.listing.findUniqueOrThrow({
-      where: { id: review.listingId },
+  it("refuses approval when the exact bound category version is inactive", async () => {
+    const review = await startReview(439, 440);
+    const listing = await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } });
+    let denied: Awaited<ReturnType<typeof decide>>;
+    await prisma.categoryVersion.update({
+      where: { id: listing.categoryVersionId },
+      data: { active: false },
     });
-    await prisma.listingVersion.update({
-      where: { id: review.reviewCase.submissionVersionId },
-      data: { snapshot: "invalid synthetic submission snapshot" },
-    });
+    try {
+      denied = await decide(review.reviewer.headers, review.reviewCase.id, {
+        expectedCaseVersion: review.started.body.version,
+        reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+        decisionType: "APPROVED",
+        reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+        internalNote: null,
+      });
+    } finally {
+      await prisma.categoryVersion.update({
+        where: { id: listing.categoryVersionId },
+        data: { active: true },
+      });
+    }
 
-    await decide(review.reviewer.headers, review.reviewCase.id, {
-      expectedCaseVersion: review.started.body.version,
-      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
-      decisionType: "APPROVED",
-      reasonCode: "REVIEW_CHECKLIST_COMPLETED",
-      internalNote: "Restricted synthetic rollback check.",
-    }).expect(500);
-
+    expect(denied.status).toBe(409);
+    expect(denied.body.error.code).toBe("review.public_reference_inactive");
     expect(
-      await prisma.listingReviewCase.findUniqueOrThrow({
-        where: { id: review.reviewCase.id },
-      }),
+      await prisma.listingReviewCase.findUniqueOrThrow({ where: { id: review.reviewCase.id } }),
     ).toMatchObject({ status: "IN_REVIEW", version: review.started.body.version });
     expect(
       await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } }),
-    ).toMatchObject({ status: "IN_REVIEW", version: listingBefore.version });
+    ).toMatchObject({ status: "IN_REVIEW", version: listing.version });
     expect(
       await prisma.listingReviewDecision.count({ where: { caseId: review.reviewCase.id } }),
     ).toBe(0);
@@ -675,11 +1003,56 @@ describe("operations listing review API", () => {
         where: { listingId: review.listingId, eventType: "listing.published.v1" },
       }),
     ).toBe(0);
-    expect(
-      await prisma.idempotencyRecord.count({
-        where: { reviewCaseId: review.reviewCase.id, command: "DECIDE_LISTING_REVIEW" },
-      }),
-    ).toBe(0);
+  });
+
+  it("rolls back approval atomically when the immutable publication version cannot be created", async () => {
+    const review = await startReview(419, 420);
+    const listingBefore = await prisma.listing.findUniqueOrThrow({
+      where: { id: review.listingId },
+    });
+    const submissionBefore = await prisma.listingVersion.findUniqueOrThrow({
+      where: { id: review.reviewCase.submissionVersionId },
+    });
+    await prisma.listingVersion.update({
+      where: { id: review.reviewCase.submissionVersionId },
+      data: { snapshot: "invalid synthetic submission snapshot" },
+    });
+    try {
+      await decide(review.reviewer.headers, review.reviewCase.id, {
+        expectedCaseVersion: review.started.body.version,
+        reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+        decisionType: "APPROVED",
+        reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+        internalNote: "Restricted synthetic rollback check.",
+      }).expect(500);
+
+      expect(
+        await prisma.listingReviewCase.findUniqueOrThrow({
+          where: { id: review.reviewCase.id },
+        }),
+      ).toMatchObject({ status: "IN_REVIEW", version: review.started.body.version });
+      expect(
+        await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } }),
+      ).toMatchObject({ status: "IN_REVIEW", version: listingBefore.version });
+      expect(
+        await prisma.listingReviewDecision.count({ where: { caseId: review.reviewCase.id } }),
+      ).toBe(0);
+      expect(
+        await prisma.outboxEvent.count({
+          where: { listingId: review.listingId, eventType: "listing.published.v1" },
+        }),
+      ).toBe(0);
+      expect(
+        await prisma.idempotencyRecord.count({
+          where: { reviewCaseId: review.reviewCase.id, command: "DECIDE_LISTING_REVIEW" },
+        }),
+      ).toBe(0);
+    } finally {
+      await prisma.listingVersion.update({
+        where: { id: review.reviewCase.submissionVersionId },
+        data: { snapshot: submissionBefore.snapshot as Prisma.InputJsonValue },
+      });
+    }
   });
 
   it("keeps a rejected listing private and hides the restricted note from its owner", async () => {
@@ -711,5 +1084,58 @@ describe("operations listing review API", () => {
     expect(
       await prisma.listingSearchDocument.findUnique({ where: { listingId: review.listingId } }),
     ).toBeNull();
+  });
+
+  it("keeps every non-public lifecycle state absent from public search and detail", async () => {
+    const submitted = await submitListing(438);
+    const listing = await prisma.listing.findUniqueOrThrow({
+      where: { id: submitted.listingId },
+    });
+    if (!listing.publicLocationId || !listing.priceAmountMinor || !listing.pricePeriod) {
+      throw new Error("Expected a complete synthetic listing");
+    }
+    await prisma.listingSearchDocument.create({
+      data: {
+        listingId: listing.id,
+        listingVersion: listing.version,
+        categoryId: listing.categoryId,
+        categoryVersionId: listing.categoryVersionId,
+        canonicalLocationIds: [listing.publicLocationId],
+        titleEn: listing.titleEn,
+        titleBn: listing.titleBn,
+        normalizedTerms: listing.titleEn.toLocaleLowerCase("en").split(/\s+/u),
+        publicAttributes: JSON.parse(
+          JSON.stringify(listing.publicAttributes),
+        ) as Prisma.InputJsonValue,
+        priceAmountMinor: listing.priceAmountMinor,
+        currency: listing.currency,
+        pricePeriod: listing.pricePeriod,
+        sellerType: listing.sellerType,
+        freshnessAt: listing.freshnessAt,
+        publicationState: "PUBLISHED",
+        activationVersion: 1,
+      },
+    });
+
+    for (const status of [
+      "DRAFT",
+      "SUBMITTED",
+      "IN_REVIEW",
+      "NEEDS_REVISION",
+      "REJECTED",
+    ] as const) {
+      await prisma.listing.update({
+        where: { id: listing.id },
+        data: { status, publishedAt: new Date() },
+      });
+      await request(app.getHttpServer()).get(`/api/v1/listings/${listing.slug}`).expect(404);
+      const search = await request(app.getHttpServer())
+        .get("/api/v1/search")
+        .query({ q: listing.titleEn })
+        .expect(200);
+      expect(search.body.items, status).not.toContainEqual(
+        expect.objectContaining({ id: listing.id }),
+      );
+    }
   });
 });

@@ -5,7 +5,7 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 import { buildPublicSearchProjection } from "./listing-publication.projection.js";
@@ -47,6 +47,39 @@ async function removeProjection(
   });
 }
 
+async function activeCanonicalLocationIds(
+  transaction: Prisma.TransactionClient,
+  locationId: string,
+): Promise<string[]> {
+  const locations = await transaction.$queryRaw<
+    { id: string; parentId: string | null; active: boolean; depth: number }[]
+  >(Prisma.sql`
+    WITH RECURSIVE "locationPath" AS (
+      SELECT "id", "parentId", "active", ARRAY["id"]::text[] AS "visited", 1 AS "depth"
+      FROM "LocationNode"
+      WHERE "id" = ${locationId}
+      UNION ALL
+      SELECT parent."id", parent."parentId", parent."active",
+        child."visited" || parent."id", child."depth" + 1
+      FROM "LocationNode" AS parent
+      INNER JOIN "locationPath" AS child ON parent."id" = child."parentId"
+      WHERE NOT parent."id" = ANY(child."visited") AND child."depth" < 20
+    )
+    SELECT "id", "parentId", "active", "depth"
+    FROM "locationPath"
+    ORDER BY "depth" DESC
+  `);
+  if (
+    locations.length === 0 ||
+    locations[0]?.parentId !== null ||
+    locations.at(-1)?.id !== locationId ||
+    locations.some((location) => !location.active)
+  ) {
+    return [];
+  }
+  return locations.map(({ id }) => id);
+}
+
 export async function processListingOutboxEvent(
   database: OutboxDatabase,
   eventId: string,
@@ -67,7 +100,9 @@ export async function processListingOutboxEvent(
     }
 
     if (cleanupEventTypes.has(event.eventType)) {
-      await removeProjection(transaction, listing.id, event.id);
+      if (listing.status !== "PUBLISHED") {
+        await removeProjection(transaction, listing.id, event.id);
+      }
     } else if (event.eventType === "listing.published.v1") {
       const payload = record(event.payload) ? event.payload : null;
       const decisionId = payload?.decisionId;
@@ -96,50 +131,56 @@ export async function processListingOutboxEvent(
         throw new Error("Publication event is not bound to its approved reviewed version");
       }
 
-      const publiclyEligible =
-        listing.status === "PUBLISHED" &&
-        listing.version === payloadListingVersion &&
-        listing.category.active &&
-        listing.categoryVersion.active &&
-        listing.publicLocation?.active === true;
-      if (!publiclyEligible) {
-        await removeProjection(transaction, listing.id, event.id);
-      } else {
-        const projection = buildPublicSearchProjection({
-          listingId: listing.id,
-          listingVersion: listing.version,
-          freshnessAt: listing.freshnessAt,
-          categorySchema: listing.categoryVersion.publicAttributeSchema,
-          snapshot: decision.reviewedSubmissionVersion.snapshot,
-        });
-        if (
-          projection.categoryId !== listing.categoryId ||
-          projection.categoryVersionId !== listing.categoryVersionId ||
-          projection.canonicalLocationIds[0] !== listing.publicLocationId
-        ) {
-          throw new Error("Approved submission snapshot no longer matches public references");
-        }
-        await transaction.listingSearchDocument.upsert({
-          where: { listingId: listing.id },
-          create: { listingId: listing.id, ...projection },
-          update: projection,
-        });
-        await transaction.auditEvent.create({
-          data: {
-            id: randomUUID(),
-            actorType: "SYSTEM",
-            action: "PUBLIC_PROJECTION_CREATED",
-            objectType: "LISTING",
-            objectId: listing.id,
-            purpose: "PUBLIC_SEARCH_PROJECTION",
-            outcome: "SUCCEEDED",
-            metadata: {
-              eventId: event.id,
-              listingVersion: listing.version,
-              reviewedSubmissionVersionId,
+      if (listing.version === payloadListingVersion) {
+        const canonicalLocationIds = listing.publicLocationId
+          ? await activeCanonicalLocationIds(transaction, listing.publicLocationId)
+          : [];
+        const publicStateEligible =
+          listing.status === "PUBLISHED" &&
+          listing.category.active &&
+          listing.categoryVersion.active &&
+          listing.publicLocation?.active === true &&
+          canonicalLocationIds.length > 0;
+        if (!publicStateEligible) {
+          await removeProjection(transaction, listing.id, event.id);
+        } else {
+          const projection = buildPublicSearchProjection({
+            listingId: listing.id,
+            listingVersion: listing.version,
+            freshnessAt: listing.freshnessAt,
+            categorySchema: listing.categoryVersion.publicAttributeSchema,
+            canonicalLocationIds,
+            snapshot: decision.reviewedSubmissionVersion.snapshot,
+          });
+          if (
+            projection.categoryId !== listing.categoryId ||
+            projection.categoryVersionId !== listing.categoryVersionId ||
+            projection.canonicalLocationIds.at(-1) !== listing.publicLocationId
+          ) {
+            throw new Error("Approved submission snapshot no longer matches public references");
+          }
+          await transaction.listingSearchDocument.upsert({
+            where: { listingId: listing.id },
+            create: { listingId: listing.id, ...projection },
+            update: projection,
+          });
+          await transaction.auditEvent.create({
+            data: {
+              id: randomUUID(),
+              actorType: "SYSTEM",
+              action: "PUBLIC_PROJECTION_CREATED",
+              objectType: "LISTING",
+              objectId: listing.id,
+              purpose: "PUBLIC_SEARCH_PROJECTION",
+              outcome: "SUCCEEDED",
+              metadata: {
+                eventId: event.id,
+                listingVersion: listing.version,
+                reviewedSubmissionVersionId,
+              },
             },
-          },
-        });
+          });
+        }
       }
     } else {
       throw new Error("Unsupported listing lifecycle event type");

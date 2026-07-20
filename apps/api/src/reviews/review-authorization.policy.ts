@@ -22,6 +22,28 @@ function denied(code: string, messageKey: string): never {
 export class ReviewAuthorizationPolicy {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
+  private async auditDenied(
+    userId: string,
+    input: { objectType: string; objectId?: string; reason: string; listingId?: string },
+  ): Promise<void> {
+    await this.prisma.auditEvent.create({
+      data: {
+        id: randomUUID(),
+        actorType: "USER",
+        actorId: userId,
+        action: "REVIEW_ACCESS_DENIED",
+        objectType: input.objectType,
+        objectId: input.objectId ?? null,
+        purpose: "LISTING_REVIEW",
+        outcome: "DENIED",
+        metadata: {
+          reason: input.reason,
+          ...(input.listingId ? { listingId: input.listingId } : {}),
+        },
+      },
+    });
+  }
+
   async requireActiveRole(
     userId: string,
     database: ReviewDatabase = this.prisma,
@@ -36,19 +58,32 @@ export class ReviewAuthorizationPolicy {
         ? "LISTING_REVIEWER"
         : null;
     if (role) return role;
-    await database.auditEvent.create({
-      data: {
-        id: randomUUID(),
-        actorType: "USER",
-        actorId: userId,
-        action: "REVIEW_ACCESS_DENIED",
-        objectType: "LISTING_REVIEW_QUEUE",
-        purpose: "LISTING_REVIEW",
-        outcome: "DENIED",
-        metadata: { reason: "ROLE_REQUIRED" },
-      },
+    await this.auditDenied(userId, {
+      objectType: "LISTING_REVIEW_QUEUE",
+      reason: "ROLE_REQUIRED",
     });
     return denied("review.role_required", "errors.review.roleRequired");
+  }
+
+  async requireActiveReviewer(
+    userId: string,
+    database: ReviewDatabase = this.prisma,
+  ): Promise<OperationalRole> {
+    const assignment = await database.operationalRoleAssignment.findFirst({
+      where: {
+        userId,
+        role: "LISTING_REVIEWER",
+        status: "ACTIVE",
+        revokedAt: null,
+      },
+      select: { id: true },
+    });
+    if (assignment) return "LISTING_REVIEWER";
+    await this.auditDenied(userId, {
+      objectType: "LISTING_REVIEW_QUEUE",
+      reason: "LISTING_REVIEWER_ROLE_REQUIRED",
+    });
+    return denied("review.reviewer_role_required", "errors.review.reviewerRoleRequired");
   }
 
   async assertEligible(
@@ -71,18 +106,11 @@ export class ReviewAuthorizationPolicy {
     ) {
       return;
     }
-    await database.auditEvent.create({
-      data: {
-        id: randomUUID(),
-        actorType: "USER",
-        actorId: userId,
-        action: "REVIEW_ACCESS_DENIED",
-        objectType: "LISTING_REVIEW_CASE",
-        objectId: reviewCaseId ?? null,
-        purpose: "LISTING_REVIEW",
-        outcome: "DENIED",
-        metadata: { listingId: listing.id, reason: "SELF_REVIEW_CONFLICT" },
-      },
+    await this.auditDenied(userId, {
+      objectType: "LISTING_REVIEW_CASE",
+      ...(reviewCaseId ? { objectId: reviewCaseId } : {}),
+      reason: "SELF_REVIEW_CONFLICT",
+      listingId: listing.id,
     });
     return denied("review.self_review_denied", "errors.review.selfReviewDenied");
   }

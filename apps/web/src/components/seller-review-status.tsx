@@ -4,7 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import type { Locale, SellerListingDto, SellerReviewHistoryDto } from "@kroybikroy/contracts";
+import type {
+  ListingReviewCaseStatus,
+  Locale,
+  SellerListingDto,
+  SellerReviewHistoryDto,
+} from "@kroybikroy/contracts";
 
 import { privateApi, PrivateApiError } from "../lib/private-api";
 import { signInHref } from "../lib/return-to";
@@ -24,6 +29,7 @@ const copy = {
     preview: "Preview",
     publicListing: "View public listing",
     back: "All listings",
+    cycle: "Cycle",
     submitted: "Submitted",
     started: "Review started",
     decided: "Decision recorded",
@@ -42,11 +48,42 @@ const copy = {
     preview: "প্রিভিউ",
     publicListing: "পাবলিক লিস্টিং দেখুন",
     back: "সব লিস্টিং",
+    cycle: "চক্র",
     submitted: "জমা দেওয়া হয়েছে",
     started: "পর্যালোচনা শুরু",
     decided: "সিদ্ধান্ত রেকর্ড হয়েছে",
   },
 } as const;
+
+const statusLabels: Record<
+  Locale,
+  Record<SellerListingDto["status"] | ListingReviewCaseStatus, string>
+> = {
+  en: {
+    DRAFT: "Draft",
+    SUBMITTED: "Submitted",
+    QUEUED: "Queued",
+    CLAIMED: "Claimed",
+    IN_REVIEW: "In review",
+    NEEDS_REVISION: "Needs revision",
+    REJECTED: "Rejected",
+    APPROVED: "Approved",
+    PUBLISHED: "Published",
+    CANCELLED: "Cancelled",
+  },
+  bn: {
+    DRAFT: "খসড়া",
+    SUBMITTED: "জমা দেওয়া হয়েছে",
+    QUEUED: "সারিতে আছে",
+    CLAIMED: "পর্যালোচক নিয়েছেন",
+    IN_REVIEW: "পর্যালোচনাধীন",
+    NEEDS_REVISION: "সংশোধন প্রয়োজন",
+    REJECTED: "প্রত্যাখ্যাত",
+    APPROVED: "অনুমোদিত",
+    PUBLISHED: "প্রকাশিত",
+    CANCELLED: "বাতিল",
+  },
+};
 
 function statusMessage(listing: SellerListingDto, locale: Locale): string {
   const t = copy[locale];
@@ -118,7 +155,7 @@ export function SellerReviewStatus({ listingId, locale }: { listingId: string; l
           <h1>{t.heading}</h1>
         </div>
         <span className={`status-pill ${listing.status.toLowerCase()}`}>
-          {listing.status.replaceAll("_", " ")}
+          {statusLabels[locale][listing.status]}
         </span>
       </div>
 
@@ -168,7 +205,7 @@ export function SellerReviewStatus({ listingId, locale }: { listingId: string; l
           {history.cycles.map((cycle) => (
             <li key={cycle.cycleNumber}>
               <strong>
-                Cycle {cycle.cycleNumber} — {cycle.status.replaceAll("_", " ")}
+                {t.cycle} {cycle.cycleNumber} — {statusLabels[locale][cycle.status]}
               </strong>
               <span>
                 {t.submitted}:{" "}

@@ -24,6 +24,13 @@ describe("approved listing public projection", () => {
       listingVersion: 4,
       freshnessAt: new Date("2026-07-20T06:00:00.000Z"),
       categorySchema: schema,
+      canonicalLocationIds: [
+        "loc-bangladesh",
+        "loc-dhaka-division",
+        "loc-dhaka-district",
+        "loc-dhaka-city",
+        "loc-uttara",
+      ],
       snapshot: {
         listingId: "listing-1",
         version: 3,
@@ -50,7 +57,13 @@ describe("approved listing public projection", () => {
       listingVersion: 4,
       categoryId: "cat-property-rent",
       categoryVersionId: "cat-property-rent-v1",
-      canonicalLocationIds: ["loc-uttara"],
+      canonicalLocationIds: [
+        "loc-bangladesh",
+        "loc-dhaka-division",
+        "loc-dhaka-district",
+        "loc-dhaka-city",
+        "loc-uttara",
+      ],
       titleEn: "Synthetic apartment",
       titleBn: "সিনথেটিক অ্যাপার্টমেন্ট",
       normalizedTerms: expect.arrayContaining(["synthetic", "apartment"]),
@@ -78,6 +91,7 @@ describe("approved listing public projection", () => {
         listingVersion: 4,
         freshnessAt: new Date(),
         categorySchema: schema,
+        canonicalLocationIds: ["loc-uttara"],
         snapshot: { listingId: "listing-2" },
       }),
     ).toThrow(/approved submission snapshot/iu);

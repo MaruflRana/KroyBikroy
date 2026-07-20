@@ -26,6 +26,13 @@ describe("Prisma marketplace schema", () => {
     "20260720123000_listing_review_and_publication",
     "migration.sql",
   );
+  const submittedReviewBackfillMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260720143000_backfill_submitted_review_cases",
+    "migration.sql",
+  );
 
   it("uses typed common listing fields and governed JSON attributes", () => {
     const schema = readFileSync(schemaPath, "utf8");
@@ -141,6 +148,19 @@ describe("Prisma marketplace schema", () => {
     expect(migration).toMatch(/ListingReviewCase_submissionVersionId_key/u);
     expect(migration).toMatch(/ListingReviewCase_listingId_cycleNumber_key/u);
     expect(migration).toMatch(/ListingReviewDecision_caseId_key/u);
+    expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
+  });
+
+  it("backfills valid Slice 2 submissions into exact-version review cases", () => {
+    const migration = readFileSync(submittedReviewBackfillMigrationPath, "utf8");
+
+    expect(migration).toMatch(/INSERT INTO "ListingReviewCase"/u);
+    expect(migration).toMatch(/submission\."version" = listing\."version"/u);
+    expect(migration).toMatch(/submission\."kind" = 'SUBMISSION'/u);
+    expect(migration).toMatch(/listing\."status" = 'SUBMITTED'/u);
+    expect(migration).toMatch(/listing\."origin" = 'USER_CREATED'/u);
+    expect(migration).toMatch(/REVIEW_CASE_CREATED/u);
+    expect(migration).toMatch(/SLICE_3_UPGRADE_BACKFILL/u);
     expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
   });
 });

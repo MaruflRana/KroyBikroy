@@ -116,7 +116,7 @@ export interface ListingReviewQueueItemDto {
   version: number;
   assignedToCurrentActor: boolean;
   title: LocalizedText;
-  category: PublicCategorySummary;
+  category: PublicCategorySummary & { versionId: string };
   publicLocation: PublicLocationSummary;
   sellerType: SellerType;
   createdAt: string;

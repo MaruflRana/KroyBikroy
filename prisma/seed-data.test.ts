@@ -101,6 +101,9 @@ describe("deterministic demonstration seed manifest", () => {
     ]);
     expect(operationalRoleAssignmentSeeds).toHaveLength(2);
     expect(operationalRoleAssignmentSeeds.every(({ status }) => status === "ACTIVE")).toBe(true);
+    expect(
+      operationalAccountSeeds.find(({ role }) => role === "LISTING_REVIEWER")?.accountPath,
+    ).toBe("INDIVIDUAL_SELLER");
     for (const fixture of operationalAccountSeeds) {
       expect(fixture.displayName).toMatch(/Demonstration/iu);
       expect(fixture.syntheticPhoneE164).toMatch(/^\+8801[3-9]\d{8}$/u);

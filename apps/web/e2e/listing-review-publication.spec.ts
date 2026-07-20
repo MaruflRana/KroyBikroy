@@ -26,9 +26,13 @@ async function createAndSubmit(page: Page, title: string) {
   const draftId = new URL(page.url()).pathname.split("/").at(-1);
   if (!draftId) throw new Error("Draft route did not contain an ID.");
   await page.getByLabel("Title (English)").fill(title);
+  await page.getByLabel("শিরোনাম (বাংলা)").fill("নিয়ন্ত্রিত প্রকাশনার ডেমো লিস্টিং");
   await page
     .getByLabel("Description (English)")
     .fill("A complete synthetic listing for controlled publication browser acceptance.");
+  await page
+    .getByLabel("বিবরণ (বাংলা)")
+    .fill("নিয়ন্ত্রিত প্রকাশনার জন্য সম্পূর্ণ সিন্থেটিক লিস্টিং।");
   await page.getByLabel("Price (BDT)").fill("28000");
   await page.getByLabel("Price period").selectOption("MONTH");
   await page.getByRole("combobox", { name: /Property Type/ }).selectOption("Apartment");
@@ -94,19 +98,40 @@ test.describe("controlled listing publication", () => {
     await signIn(reviewerPage, "01700000301", "/ops/listing-reviews");
     await expect(reviewerPage).toHaveURL(/\/ops\/listing-reviews/);
     await openQueuedCase(reviewerPage, title);
+    await expect(reviewerPage.getByText("RENT", { exact: true })).toBeVisible();
+    await expect(
+      reviewerPage.getByText("নিয়ন্ত্রিত প্রকাশনার জন্য সম্পূর্ণ সিন্থেটিক লিস্টিং।", {
+        exact: true,
+      }),
+    ).toBeVisible();
     await claimAndStart(reviewerPage);
     await reviewerPage.getByLabel("Outcome").selectOption("NEEDS_REVISION");
     await reviewerPage.getByLabel("Governed reason").selectOption("INCOMPLETE_REQUIRED_FACTS");
     await expect(
       reviewerPage.getByText("Required facts need completion", { exact: true }),
     ).toBeVisible();
+    await reviewerPage
+      .getByLabel("Restricted internal note")
+      .fill("Restricted synthetic revision context for operations history.");
     await reviewerPage.getByLabel(/I confirm this decision/).check();
     await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
-    await expect(reviewerPage.getByText("NEEDS_REVISION", { exact: true })).toBeVisible();
+    await expect(reviewerPage.locator(".status-pill")).toHaveText("NEEDS_REVISION");
+    await expect(reviewerPage.getByRole("heading", { name: "Recorded decision" })).toBeVisible();
+    await expect(
+      reviewerPage.getByText("listing-publication-checklist:1", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      reviewerPage.getByText("Restricted synthetic revision context for operations history.", {
+        exact: true,
+      }),
+    ).toBeVisible();
 
     await page.goto(`/seller/listings/${listingId}?lang=en`);
-    await expect(page.getByText("NEEDS REVISION", { exact: true })).toBeVisible();
+    await expect(page.getByText("Needs revision", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Required facts need completion", { exact: true })).toBeVisible();
+    await page.goto(`/seller/listings/${listingId}?lang=bn`);
+    await expect(page.getByText("সংশোধন প্রয়োজন", { exact: true }).first()).toBeVisible();
+    await page.goto(`/seller/listings/${listingId}?lang=en`);
     await page.getByRole("link", { name: "Edit listing" }).click();
     await page
       .getByLabel("Description (English)")
@@ -126,7 +151,7 @@ test.describe("controlled listing publication", () => {
     await reviewerPage.getByLabel("Governed reason").selectOption("REVIEW_CHECKLIST_COMPLETED");
     await reviewerPage.getByLabel(/I confirm this decision/).check();
     await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
-    await expect(reviewerPage.getByText("APPROVED", { exact: true })).toBeVisible();
+    await expect(reviewerPage.locator(".status-pill")).toHaveText("APPROVED");
 
     await page.goto(`/seller/listings/${listingId}?lang=en`);
     await expect(
@@ -140,6 +165,9 @@ test.describe("controlled listing publication", () => {
       listingId,
     ]);
     await expect(page.getByText("Published", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.goto(`/post/${listingId}?lang=en`);
+    await page.waitForURL(new RegExp(`/seller/listings/${listingId}\\?lang=en$`));
+    await expect(page.locator(".status-pill")).toHaveText("Published");
     await page.getByRole("link", { name: "View public listing" }).click();
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await page.goto(`/search?q=${encodeURIComponent(unique)}&lang=en`);
@@ -167,12 +195,24 @@ test.describe("controlled listing publication", () => {
       }),
     ).toBeVisible();
     await expect(page.getByText("Appeals are not available in this slice.")).toBeVisible();
+    await page.goto(`/post/${rejectedId}/submitted?lang=en`);
+    await page.waitForURL(new RegExp(`/seller/listings/${rejectedId}\\?lang=en$`));
+    await expect(page.locator(".status-pill")).toHaveText("Rejected");
     await page.goto(`/search?q=${encodeURIComponent(rejectedTitle)}&lang=en`);
     await expect(
       page.getByRole("article").filter({
         has: page.getByRole("heading", { name: rejectedTitle, exact: true }),
       }),
     ).toHaveCount(0);
+
+    const reviewerOwnedTitle = `Synthetic reviewer-owned denial ${unique}`;
+    await createAndSubmit(reviewerPage, reviewerOwnedTitle);
+    await openQueuedCase(reviewerPage, reviewerOwnedTitle);
+    await reviewerPage.getByRole("button", { name: "Claim case" }).click();
+    await expect(
+      reviewerPage.getByRole("alert").getByText("review.self_review_denied", { exact: true }),
+    ).toBeVisible();
+    await expect(reviewerPage.locator(".status-pill")).toHaveText("QUEUED");
 
     await reviewerContext.close();
   });
