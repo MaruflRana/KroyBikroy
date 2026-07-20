@@ -2,7 +2,7 @@ import { HttpStatus, Inject, Injectable } from "@nestjs/common";
 import { Prisma, type ListingMode } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
-import type { ListingDraftDto, PostingConfigurationDto } from "@kroybikroy/contracts";
+import type { PostingConfigurationDto, SellerListingDto } from "@kroybikroy/contracts";
 import {
   DraftValidationError,
   parsePublicAttributeSchema,
@@ -11,14 +11,14 @@ import {
 
 import { PublicApiException } from "../common/public-api.exception.js";
 import { PrismaService } from "../database/prisma.service.js";
-
-const draftInclude = {
-  category: true,
-  categoryVersion: true,
-  publicLocation: true,
-} satisfies Prisma.ListingInclude;
-
-type DraftRecord = Prisma.ListingGetPayload<{ include: typeof draftInclude }>;
+import { createSubmissionReviewCycle } from "../submissions/submission-cycle.js";
+import {
+  draftInclude,
+  type DraftRecord,
+  imageForCategory,
+  mapDraft,
+  snapshot,
+} from "./listing-draft.mapper.js";
 
 const allowedUpdateFields = new Set([
   "expectedVersion",
@@ -55,108 +55,6 @@ function requestHash(value: unknown): string {
 
 function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
-}
-
-function imageForCategory(slug: string): string {
-  const known = new Set([
-    "property-rent",
-    "property-sale",
-    "land-plot",
-    "mobile-electronics",
-    "vehicle",
-    "rental-item",
-    "local-service",
-    "job",
-  ]);
-  return `/demo/${known.has(slug) ? slug : "property-rent"}.svg`;
-}
-
-function mapDraft(listing: DraftRecord): ListingDraftDto {
-  if (listing.status !== "DRAFT" && listing.status !== "SUBMITTED") {
-    throw new Error("A non-draft lifecycle listing reached the seller mapper.");
-  }
-  const schema = parsePublicAttributeSchema(listing.categoryVersion.publicAttributeSchema);
-  const attributes = validatePublicAttributes(schema, listing.publicAttributes, {
-    requireRequired: false,
-  });
-  const priceAmount = listing.priceAmountMinor === null ? null : Number(listing.priceAmountMinor);
-  if (priceAmount !== null && !Number.isSafeInteger(priceAmount)) {
-    throw new Error("Draft price exceeds JSON precision.");
-  }
-  return {
-    id: listing.id,
-    version: listing.version,
-    status: listing.status,
-    intent: listing.mode,
-    title: { en: listing.titleEn, bn: listing.titleBn },
-    description: { en: listing.descriptionEn, bn: listing.descriptionBn },
-    category: {
-      id: listing.category.id,
-      slug: listing.category.slug,
-      label: { en: listing.categoryVersion.labelEn, bn: listing.categoryVersion.labelBn },
-      versionId: listing.categoryVersionId,
-      attributeSchema: schema,
-    },
-    price:
-      priceAmount === null || listing.pricePeriod === null
-        ? null
-        : { amountMinor: priceAmount, currency: "BDT", period: listing.pricePeriod },
-    publicLocation:
-      listing.publicLocationId === null
-        ? null
-        : {
-            id: listing.publicLocationId,
-            label: { en: listing.publicLocationEn, bn: listing.publicLocationBn },
-            approximate: true,
-          },
-    publicAttributes: attributes,
-    sellerType: listing.sellerType,
-    owner: listing.ownerUserId
-      ? { type: "INDIVIDUAL", id: listing.ownerUserId }
-      : listing.ownerOrganizationId
-        ? { type: "ORGANIZATION", id: listing.ownerOrganizationId }
-        : (() => {
-            throw new Error("A user-created listing has no owner context.");
-          })(),
-    imagePath: listing.imagePath,
-    mediaNotice: {
-      en: "Media submission is not included in this implementation slice.",
-      bn: "এই বাস্তবায়ন ধাপে মিডিয়া জমা অন্তর্ভুক্ত নয়।",
-    },
-    updatedAt: listing.updatedAt.toISOString(),
-    testDataLabel: "Demonstration data",
-  };
-}
-
-function snapshot(listing: DraftRecord): Prisma.InputJsonValue {
-  return json({
-    listingId: listing.id,
-    version: listing.version,
-    status: listing.status,
-    intent: listing.mode,
-    title: { en: listing.titleEn, bn: listing.titleBn },
-    description: { en: listing.descriptionEn, bn: listing.descriptionBn },
-    categoryId: listing.categoryId,
-    categoryVersionId: listing.categoryVersionId,
-    categorySchemaVersion: listing.categoryVersion.version,
-    price: {
-      amountMinor: listing.priceAmountMinor?.toString() ?? null,
-      currency: listing.currency,
-      period: listing.pricePeriod,
-    },
-    publicLocation: listing.publicLocationId
-      ? {
-          id: listing.publicLocationId,
-          label: { en: listing.publicLocationEn, bn: listing.publicLocationBn },
-        }
-      : null,
-    publicAttributes: listing.publicAttributes,
-    sellerType: listing.sellerType,
-    owner: listing.ownerUserId
-      ? { type: "INDIVIDUAL", id: listing.ownerUserId }
-      : { type: "ORGANIZATION", id: listing.ownerOrganizationId },
-    imagePath: listing.imagePath,
-  });
 }
 
 @Injectable()
@@ -214,16 +112,17 @@ export class ListingDraftsService {
   private async bindSubmissionResult(
     userId: string,
     listingId: string,
+    command: "SUBMIT_LISTING" | "RESUBMIT_LISTING",
     key: string,
     hash: string,
-    response: ListingDraftDto,
-  ): Promise<ListingDraftDto> {
+    response: SellerListingDto,
+  ): Promise<SellerListingDto> {
     try {
       await this.prisma.idempotencyRecord.create({
         data: {
           id: randomUUID(),
           userId,
-          command: "SUBMIT_LISTING",
+          command,
           idempotencyKey: key,
           requestHash: hash,
           responseStatus: 200,
@@ -241,7 +140,7 @@ export class ListingDraftsService {
         where: {
           userId_command_idempotencyKey: {
             userId,
-            command: "SUBMIT_LISTING",
+            command,
             idempotencyKey: key,
           },
         },
@@ -262,7 +161,7 @@ export class ListingDraftsService {
         );
       }
       await this.findAccessible(userId, existing.listingId);
-      return existing.responseBody as unknown as ListingDraftDto;
+      return existing.responseBody as unknown as SellerListingDto;
     }
   }
 
@@ -309,7 +208,7 @@ export class ListingDraftsService {
     userId: string,
     keyValue: string | undefined,
     input: unknown,
-  ): Promise<ListingDraftDto> {
+  ): Promise<SellerListingDto> {
     const key = this.validateIdempotencyKey(keyValue);
     if (
       typeof input !== "object" ||
@@ -355,7 +254,7 @@ export class ListingDraftsService {
         );
       }
       await this.findAccessible(userId, existing.listingId);
-      return existing.responseBody as unknown as ListingDraftDto;
+      return existing.responseBody as unknown as SellerListingDto;
     }
     const listingId = randomUUID();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1_000);
@@ -466,7 +365,7 @@ export class ListingDraftsService {
             );
           }
           await this.findAccessible(userId, raced.listingId);
-          return raced.responseBody as unknown as ListingDraftDto;
+          return raced.responseBody as unknown as SellerListingDto;
         }
         if (raced) {
           return fail(
@@ -482,7 +381,13 @@ export class ListingDraftsService {
 
   private async findAccessible(userId: string, listingId: string): Promise<DraftRecord> {
     const listing = await this.prisma.listing.findFirst({
-      where: { id: listingId, origin: "USER_CREATED", status: { in: ["DRAFT", "SUBMITTED"] } },
+      where: {
+        id: listingId,
+        origin: "USER_CREATED",
+        status: {
+          in: ["DRAFT", "SUBMITTED", "IN_REVIEW", "NEEDS_REVISION", "REJECTED", "PUBLISHED"],
+        },
+      },
       include: draftInclude,
     });
     if (!listing)
@@ -548,15 +453,17 @@ export class ListingDraftsService {
     return rows.length === 1;
   }
 
-  async get(userId: string, listingId: string): Promise<ListingDraftDto> {
+  async get(userId: string, listingId: string): Promise<SellerListingDto> {
     return mapDraft(await this.findAccessible(userId, listingId));
   }
 
-  async list(userId: string): Promise<{ items: ListingDraftDto[] }> {
+  async list(userId: string): Promise<{ items: SellerListingDto[] }> {
     const listings = await this.prisma.listing.findMany({
       where: {
         origin: "USER_CREATED",
-        status: { in: ["DRAFT", "SUBMITTED"] },
+        status: {
+          in: ["DRAFT", "SUBMITTED", "IN_REVIEW", "NEEDS_REVISION", "REJECTED", "PUBLISHED"],
+        },
         OR: [
           { ownerUserId: userId },
           {
@@ -590,7 +497,7 @@ export class ListingDraftsService {
     throw error;
   }
 
-  async update(userId: string, listingId: string, input: unknown): Promise<ListingDraftDto> {
+  async update(userId: string, listingId: string, input: unknown): Promise<SellerListingDto> {
     if (
       typeof input !== "object" ||
       input === null ||
@@ -608,7 +515,7 @@ export class ListingDraftsService {
       );
     }
     const current = await this.findAccessible(userId, listingId);
-    if (current.status !== "DRAFT") {
+    if (current.status !== "DRAFT" && current.status !== "NEEDS_REVISION") {
       return fail(
         HttpStatus.CONFLICT,
         "listing.submitted_read_only",
@@ -719,7 +626,7 @@ export class ListingDraftsService {
       const result = await transaction.listing.updateMany({
         where: {
           id: listingId,
-          status: "DRAFT",
+          status: current.status,
           version: body.expectedVersion as number,
           ...(current.ownerUserId
             ? { ownerUserId: userId, ownerOrganizationId: null }
@@ -737,7 +644,7 @@ export class ListingDraftsService {
           id: randomUUID(),
           listingId,
           version: listing.version,
-          kind: "DRAFT_SAVE",
+          kind: current.status === "NEEDS_REVISION" ? "REVISION_SAVE" : "DRAFT_SAVE",
           categoryVersionId: listing.categoryVersionId,
           snapshot: snapshot(listing),
           createdByUserId: userId,
@@ -748,7 +655,10 @@ export class ListingDraftsService {
           id: randomUUID(),
           actorType: "USER",
           actorId: userId,
-          action: "LISTING_DRAFT_UPDATED",
+          action:
+            current.status === "NEEDS_REVISION"
+              ? "LISTING_REVISION_SAVED"
+              : "LISTING_DRAFT_UPDATED",
           objectType: "LISTING",
           objectId: listingId,
           purpose: "SELLER_POSTING",
@@ -819,7 +729,26 @@ export class ListingDraftsService {
     listingId: string,
     keyValue: string | undefined,
     input: unknown,
-  ): Promise<ListingDraftDto> {
+  ): Promise<SellerListingDto> {
+    return this.submitCommand(userId, listingId, keyValue, input, false);
+  }
+
+  async resubmit(
+    userId: string,
+    listingId: string,
+    keyValue: string | undefined,
+    input: unknown,
+  ): Promise<SellerListingDto> {
+    return this.submitCommand(userId, listingId, keyValue, input, true);
+  }
+
+  private async submitCommand(
+    userId: string,
+    listingId: string,
+    keyValue: string | undefined,
+    input: unknown,
+    resubmission: boolean,
+  ): Promise<SellerListingDto> {
     const key = this.validateIdempotencyKey(keyValue);
     if (
       typeof input !== "object" ||
@@ -831,10 +760,11 @@ export class ListingDraftsService {
       return fail(HttpStatus.BAD_REQUEST, "listing.submit_invalid", "errors.listing.submitInvalid");
     }
     const expectedVersion = (input as { expectedVersion: number }).expectedVersion;
+    const command = resubmission ? "RESUBMIT_LISTING" : "SUBMIT_LISTING";
     const hash = requestHash({ listingId, expectedVersion });
     const existingCommand = await this.prisma.idempotencyRecord.findUnique({
       where: {
-        userId_command_idempotencyKey: { userId, command: "SUBMIT_LISTING", idempotencyKey: key },
+        userId_command_idempotencyKey: { userId, command, idempotencyKey: key },
       },
     });
     if (existingCommand) {
@@ -846,11 +776,20 @@ export class ListingDraftsService {
         );
       }
       await this.findAccessible(userId, listingId);
-      return existingCommand.responseBody as unknown as ListingDraftDto;
+      return existingCommand.responseBody as unknown as SellerListingDto;
     }
     const current = await this.findAccessible(userId, listingId);
-    if (current.status === "SUBMITTED") {
-      return this.bindSubmissionResult(userId, listingId, key, hash, mapDraft(current));
+    if (!resubmission && current.status === "SUBMITTED") {
+      return this.bindSubmissionResult(userId, listingId, command, key, hash, mapDraft(current));
+    }
+    const requiredStatus = resubmission ? "NEEDS_REVISION" : "DRAFT";
+    if (current.status !== requiredStatus) {
+      return fail(
+        HttpStatus.CONFLICT,
+        resubmission ? "listing.resubmit_not_allowed" : "listing.submit_not_allowed",
+        resubmission ? "errors.listing.resubmitNotAllowed" : "errors.listing.submitNotAllowed",
+        current.version,
+      );
     }
     if (current.version !== expectedVersion) {
       return fail(
@@ -879,7 +818,7 @@ export class ListingDraftsService {
         const result = await transaction.listing.updateMany({
           where: {
             id: listingId,
-            status: "DRAFT",
+            status: requiredStatus,
             version: expectedVersion,
             ...(current.ownerUserId
               ? { ownerUserId: userId, ownerOrganizationId: null }
@@ -893,50 +832,25 @@ export class ListingDraftsService {
           include: draftInclude,
         });
         const dto = mapDraft(listing);
-        await transaction.listingVersion.create({
-          data: {
-            id: randomUUID(),
-            listingId,
-            version: listing.version,
-            kind: "SUBMISSION",
-            categoryVersionId: listing.categoryVersionId,
-            snapshot: snapshot(listing),
-            createdByUserId: userId,
-          },
-        });
-        await transaction.outboxEvent.create({
-          data: {
-            id: randomUUID(),
-            aggregateType: "LISTING",
-            aggregateId: listingId,
-            eventType: "LISTING_SUBMITTED",
-            payload: { listingId, listingVersion: listing.version, status: "SUBMITTED" },
-            listingId,
-          },
-        });
-        await transaction.auditEvent.create({
-          data: {
-            id: randomUUID(),
-            actorType: "USER",
-            actorId: userId,
-            action: "LISTING_SUBMITTED",
-            objectType: "LISTING",
-            objectId: listingId,
-            purpose: "SELLER_POSTING",
-            outcome: "SUCCEEDED",
-            metadata: { version: listing.version },
-          },
+        const submission = await createSubmissionReviewCycle(transaction, {
+          listingId,
+          listingVersion: listing.version,
+          categoryVersionId: listing.categoryVersionId,
+          snapshot: snapshot(listing),
+          actorId: userId,
+          resubmission,
         });
         await transaction.idempotencyRecord.create({
           data: {
             id: randomUUID(),
             userId,
-            command: "SUBMIT_LISTING",
+            command,
             idempotencyKey: key,
             requestHash: hash,
             responseStatus: 200,
             responseBody: json(dto),
             listingId,
+            reviewCaseId: submission.reviewCaseId,
             expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
           },
         });
@@ -950,7 +864,7 @@ export class ListingDraftsService {
           where: {
             userId_command_idempotencyKey: {
               userId,
-              command: "SUBMIT_LISTING",
+              command,
               idempotencyKey: key,
             },
           },
@@ -961,7 +875,7 @@ export class ListingDraftsService {
         await this.findAccessible(userId, raced.listingId);
         return {
           kind: "REPLAY" as const,
-          response: raced.responseBody as unknown as ListingDraftDto,
+          response: raced.responseBody as unknown as SellerListingDto,
         };
       });
     if (outcome.kind === "IDEMPOTENCY_CONFLICT")
@@ -992,7 +906,7 @@ export class ListingDraftsService {
         include: draftInclude,
       });
       if (latest.status === "SUBMITTED") {
-        return this.bindSubmissionResult(userId, listingId, key, hash, mapDraft(latest));
+        return this.bindSubmissionResult(userId, listingId, command, key, hash, mapDraft(latest));
       }
       return fail(
         HttpStatus.CONFLICT,

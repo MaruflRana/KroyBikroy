@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+
+import { buildPublicSearchProjection } from "./listing-publication.projection.js";
+
+const schema = {
+  version: 1,
+  fields: [
+    {
+      id: "bedrooms",
+      type: "number",
+      required: true,
+      public: true,
+      label: { en: "Bedrooms", bn: "শোবার ঘর" },
+      minimum: 1,
+      maximum: 20,
+    },
+  ],
+};
+
+describe("approved listing public projection", () => {
+  it("derives only public-safe fields from the exact reviewed submission snapshot", () => {
+    const projection = buildPublicSearchProjection({
+      listingId: "listing-1",
+      listingVersion: 4,
+      freshnessAt: new Date("2026-07-20T06:00:00.000Z"),
+      categorySchema: schema,
+      snapshot: {
+        listingId: "listing-1",
+        version: 3,
+        status: "SUBMITTED",
+        intent: "RENT",
+        title: { en: "Synthetic apartment", bn: "সিনথেটিক অ্যাপার্টমেন্ট" },
+        description: { en: "Public description", bn: "পাবলিক বিবরণ" },
+        categoryId: "cat-property-rent",
+        categoryVersionId: "cat-property-rent-v1",
+        price: { amountMinor: "2300000", currency: "BDT", period: "MONTH" },
+        publicLocation: {
+          id: "loc-uttara",
+          label: { en: "Uttara", bn: "উত্তরা" },
+        },
+        publicAttributes: { bedrooms: 2 },
+        sellerType: "INDIVIDUAL",
+        owner: { type: "INDIVIDUAL", id: "private-owner-id" },
+        reviewerId: "private-reviewer-id",
+        internalNote: "private note",
+      },
+    });
+
+    expect(projection).toEqual({
+      listingVersion: 4,
+      categoryId: "cat-property-rent",
+      categoryVersionId: "cat-property-rent-v1",
+      canonicalLocationIds: ["loc-uttara"],
+      titleEn: "Synthetic apartment",
+      titleBn: "সিনথেটিক অ্যাপার্টমেন্ট",
+      normalizedTerms: expect.arrayContaining(["synthetic", "apartment"]),
+      publicAttributes: { bedrooms: 2 },
+      priceAmountMinor: 2300000n,
+      currency: "BDT",
+      pricePeriod: "MONTH",
+      sellerType: "INDIVIDUAL",
+      freshnessAt: new Date("2026-07-20T06:00:00.000Z"),
+      publicationState: "PUBLISHED",
+      activationVersion: 4,
+      testDataClass: "DEMONSTRATION",
+    });
+    expect(
+      JSON.stringify(projection, (_, value) =>
+        typeof value === "bigint" ? value.toString() : value,
+      ),
+    ).not.toMatch(/owner|reviewer|internalNote|description/iu);
+  });
+
+  it("rejects a snapshot for another listing or an incomplete public shape", () => {
+    expect(() =>
+      buildPublicSearchProjection({
+        listingId: "listing-1",
+        listingVersion: 4,
+        freshnessAt: new Date(),
+        categorySchema: schema,
+        snapshot: { listingId: "listing-2" },
+      }),
+    ).toThrow(/approved submission snapshot/iu);
+  });
+});

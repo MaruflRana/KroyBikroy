@@ -73,16 +73,17 @@ export class SearchService {
         : input.sort === "price_desc"
           ? { priceAmountMinor: "desc" }
           : { freshnessAt: "desc" };
-    const [documents, total] = await Promise.all([
-      this.prisma.listingSearchDocument.findMany({
-        where,
-        include: { listing: { include: { category: true, categoryVersion: true } } },
-        orderBy,
-        take: 60,
-      }),
-      this.prisma.listingSearchDocument.count({ where }),
-    ]);
-    const items = documents.map((document) => mapPublicListing(document.listing));
+    const documents = await this.prisma.listingSearchDocument.findMany({
+      where,
+      include: { listing: { include: { category: true, categoryVersion: true } } },
+      orderBy,
+      take: 60,
+    });
+    const currentDocuments = documents.filter(
+      (document) => document.listingVersion === document.listing.version,
+    );
+    const items = currentDocuments.map((document) => mapPublicListing(document.listing));
+    const total = items.length;
 
     return {
       items,

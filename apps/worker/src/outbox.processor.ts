@@ -5,32 +5,46 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 
+import { buildPublicSearchProjection } from "./listing-publication.projection.js";
 import { WorkerDatabaseService } from "./worker-database.service.js";
 
 interface OutboxDatabase {
-  outboxEvent: {
-    findUnique(input: { where: { id: string } }): Promise<{
-      id: string;
-      eventType: string;
-      aggregateId: string;
-      status: string;
-      attemptCount: number;
-    } | null>;
-    updateMany(input: {
-      where: { id: string; status: "PROCESSING"; attemptCount: number };
-      data: { status: "PROCESSED"; processedAt: Date; lastError: null };
-    }): Promise<{ count: number }>;
-  };
-  listing: {
-    findUnique(input: { where: { id: string }; select: { id: true; status: true } }): Promise<{
-      id: string;
-      status: string;
-    } | null>;
-  };
-  listingSearchDocument: {
-    deleteMany(input: { where: { listingId: string } }): Promise<unknown>;
-  };
+  $transaction<T>(operation: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T>;
+}
+
+const cleanupEventTypes = new Set([
+  "LISTING_SUBMITTED",
+  "listing.submitted.v1",
+  "listing.revision_requested.v1",
+  "listing.rejected.v1",
+]);
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function removeProjection(
+  transaction: Prisma.TransactionClient,
+  listingId: string,
+  eventId: string,
+): Promise<void> {
+  const removed = await transaction.listingSearchDocument.deleteMany({ where: { listingId } });
+  if (removed.count === 0) return;
+  await transaction.auditEvent.create({
+    data: {
+      id: randomUUID(),
+      actorType: "SYSTEM",
+      action: "PUBLIC_PROJECTION_REMOVED",
+      objectType: "LISTING",
+      objectId: listingId,
+      purpose: "PUBLIC_SEARCH_PROJECTION",
+      outcome: "SUCCEEDED",
+      metadata: { eventId },
+    },
+  });
 }
 
 export async function processListingOutboxEvent(
@@ -38,22 +52,106 @@ export async function processListingOutboxEvent(
   eventId: string,
   claimedAttemptCount: number,
 ): Promise<void> {
-  const event = await database.outboxEvent.findUnique({ where: { id: eventId } });
-  if (!event || event.status === "PROCESSED") return;
-  if (event.status !== "PROCESSING" || event.attemptCount !== claimedAttemptCount) return;
-  if (event.eventType !== "LISTING_SUBMITTED") {
-    throw new Error("Unsupported listing lifecycle event type");
-  }
-  const listing = await database.listing.findUnique({
-    where: { id: event.aggregateId },
-    select: { id: true, status: true },
-  });
-  if (listing?.status !== "PUBLISHED") {
-    await database.listingSearchDocument.deleteMany({ where: { listingId: event.aggregateId } });
-  }
-  await database.outboxEvent.updateMany({
-    where: { id: event.id, status: "PROCESSING", attemptCount: claimedAttemptCount },
-    data: { status: "PROCESSED", processedAt: new Date(), lastError: null },
+  await database.$transaction(async (transaction) => {
+    const event = await transaction.outboxEvent.findUnique({ where: { id: eventId } });
+    if (!event || event.status === "PROCESSED") return;
+    if (event.status !== "PROCESSING" || event.attemptCount !== claimedAttemptCount) return;
+    if (!event.listingId) throw new Error("Listing lifecycle event is missing its listing ID");
+
+    const listing = await transaction.listing.findUnique({
+      where: { id: event.listingId },
+      include: { category: true, categoryVersion: true, publicLocation: true },
+    });
+    if (!listing) {
+      throw new Error("Listing lifecycle event refers to a missing listing");
+    }
+
+    if (cleanupEventTypes.has(event.eventType)) {
+      await removeProjection(transaction, listing.id, event.id);
+    } else if (event.eventType === "listing.published.v1") {
+      const payload = record(event.payload) ? event.payload : null;
+      const decisionId = payload?.decisionId;
+      const payloadListingVersion = payload?.listingVersion;
+      const reviewedSubmissionVersionId = payload?.reviewedSubmissionVersionId;
+      const resultingListingVersionId = payload?.resultingListingVersionId;
+      if (
+        typeof decisionId !== "string" ||
+        typeof payloadListingVersion !== "number" ||
+        typeof reviewedSubmissionVersionId !== "string" ||
+        typeof resultingListingVersionId !== "string"
+      ) {
+        throw new Error("Publication event payload is invalid");
+      }
+      const decision = await transaction.listingReviewDecision.findUnique({
+        where: { id: decisionId },
+        include: { reviewedSubmissionVersion: true },
+      });
+      if (
+        decision?.decisionType !== "APPROVED" ||
+        decision.reviewedSubmissionVersionId !== reviewedSubmissionVersionId ||
+        decision.resultingListingVersionId !== resultingListingVersionId ||
+        event.aggregateId !== resultingListingVersionId ||
+        decision.reviewedSubmissionVersion.listingId !== listing.id
+      ) {
+        throw new Error("Publication event is not bound to its approved reviewed version");
+      }
+
+      const publiclyEligible =
+        listing.status === "PUBLISHED" &&
+        listing.version === payloadListingVersion &&
+        listing.category.active &&
+        listing.categoryVersion.active &&
+        listing.publicLocation?.active === true;
+      if (!publiclyEligible) {
+        await removeProjection(transaction, listing.id, event.id);
+      } else {
+        const projection = buildPublicSearchProjection({
+          listingId: listing.id,
+          listingVersion: listing.version,
+          freshnessAt: listing.freshnessAt,
+          categorySchema: listing.categoryVersion.publicAttributeSchema,
+          snapshot: decision.reviewedSubmissionVersion.snapshot,
+        });
+        if (
+          projection.categoryId !== listing.categoryId ||
+          projection.categoryVersionId !== listing.categoryVersionId ||
+          projection.canonicalLocationIds[0] !== listing.publicLocationId
+        ) {
+          throw new Error("Approved submission snapshot no longer matches public references");
+        }
+        await transaction.listingSearchDocument.upsert({
+          where: { listingId: listing.id },
+          create: { listingId: listing.id, ...projection },
+          update: projection,
+        });
+        await transaction.auditEvent.create({
+          data: {
+            id: randomUUID(),
+            actorType: "SYSTEM",
+            action: "PUBLIC_PROJECTION_CREATED",
+            objectType: "LISTING",
+            objectId: listing.id,
+            purpose: "PUBLIC_SEARCH_PROJECTION",
+            outcome: "SUCCEEDED",
+            metadata: {
+              eventId: event.id,
+              listingVersion: listing.version,
+              reviewedSubmissionVersionId,
+            },
+          },
+        });
+      }
+    } else {
+      throw new Error("Unsupported listing lifecycle event type");
+    }
+
+    const completed = await transaction.outboxEvent.updateMany({
+      where: { id: event.id, status: "PROCESSING", attemptCount: claimedAttemptCount },
+      data: { status: "PROCESSED", processedAt: new Date(), lastError: null },
+    });
+    if (completed.count !== 1) {
+      throw new Error("Outbox processing lease was lost");
+    }
   });
 }
 

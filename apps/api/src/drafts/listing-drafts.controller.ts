@@ -190,9 +190,46 @@ export class ListingDraftsController {
     return this.listingDraftsService.submit(request.auth.user.id, id, key, body);
   }
 
+  @Post("listing-drafts/:id/resubmit")
+  @ApiHeader({ name: "idempotency-key", required: true })
+  @ApiHeader({ name: "origin", required: true })
+  @ApiHeader({ name: "x-csrf-token", required: true })
+  @ApiBody({
+    schema: {
+      type: "object",
+      required: ["expectedVersion"],
+      additionalProperties: false,
+      properties: { expectedVersion: { type: "integer", minimum: 1 } },
+    },
+  })
+  @ApiOkResponse({
+    description: "The private, read-only SUBMITTED listing in its new review cycle.",
+    schema: listingDraftSchema,
+  })
+  @ApiConflictResponse({
+    description: "The version, lifecycle state, or idempotency payload conflicts.",
+    schema: apiErrorEnvelopeSchema,
+  })
+  @ApiBadRequestResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiForbiddenResponse({ schema: apiErrorEnvelopeSchema })
+  @ApiNotFoundResponse({
+    description: "The listing is absent or inaccessible.",
+    schema: apiErrorEnvelopeSchema,
+  })
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(SessionGuard, CsrfGuard)
+  resubmit(
+    @Req() request: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string | undefined,
+    @Body() body: unknown,
+  ) {
+    return this.listingDraftsService.resubmit(request.auth.user.id, id, key, body);
+  }
+
   @Get("seller/listings")
   @ApiOkResponse({
-    description: "Actor-scoped DRAFT and SUBMITTED listings.",
+    description: "Actor-scoped seller listings across the controlled publication lifecycle.",
     schema: listingDraftListSchema,
   })
   @UseGuards(SessionGuard)
@@ -202,7 +239,7 @@ export class ListingDraftsController {
 
   @Get("seller/listings/:id")
   @ApiOkResponse({
-    description: "An actor-scoped DRAFT or SUBMITTED listing.",
+    description: "An actor-scoped seller listing with safe review and publication state.",
     schema: listingDraftSchema,
   })
   @ApiNotFoundResponse({

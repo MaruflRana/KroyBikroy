@@ -157,6 +157,9 @@ importers:
       '@kroybikroy/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@kroybikroy/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
       '@kroybikroy/observability':
         specifier: workspace:*
         version: link:../../packages/observability

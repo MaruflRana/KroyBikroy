@@ -52,6 +52,7 @@ export interface SellerListingDto extends Omit<ListingDraftDto, "status"> {
   publicationProcessingState: PublicationProcessingState;
   latestReviewNotice: SellerReviewNoticeDto | null;
   publicSlug: string | null;
+  appealAvailable: false;
 }
 
 export interface SellerReviewCycleDto {

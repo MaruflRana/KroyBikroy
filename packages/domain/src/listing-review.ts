@@ -77,7 +77,8 @@ export function validateReviewDecision(
   if (reason.outcome !== input.decisionType) {
     throw new ReviewRuleError("review.reason_outcome_mismatch");
   }
-  const internalNote = input.internalNote?.trim() || null;
+  const trimmedInternalNote = input.internalNote?.trim();
+  const internalNote = trimmedInternalNote === "" ? null : (trimmedInternalNote ?? null);
   if (reason.internalNoteRequired && internalNote === null) {
     throw new ReviewRuleError("review.internal_note_required");
   }

@@ -18,6 +18,12 @@ import { ListingsController } from "./listings/listings.controller.js";
 import { ListingsService } from "./listings/listings.service.js";
 import { LocationsController } from "./locations/locations.controller.js";
 import { LocationsService } from "./locations/locations.service.js";
+import { ListingReviewsController } from "./reviews/listing-reviews.controller.js";
+import { ListingReviewDecisionService } from "./reviews/listing-review-decision.service.js";
+import { ListingReviewsService } from "./reviews/listing-reviews.service.js";
+import { ReviewAuthorizationPolicy } from "./reviews/review-authorization.policy.js";
+import { SellerReviewHistoryController } from "./reviews/seller-review-history.controller.js";
+import { SellerReviewHistoryService } from "./reviews/seller-review-history.service.js";
 import { SearchController } from "./search/search.controller.js";
 import { SearchService } from "./search/search.service.js";
 
@@ -32,6 +38,8 @@ import { SearchService } from "./search/search.service.js";
     LocationsController,
     SearchController,
     ListingsController,
+    ListingReviewsController,
+    SellerReviewHistoryController,
   ],
   providers: [
     AuthService,
@@ -43,6 +51,10 @@ import { SearchService } from "./search/search.service.js";
     LocationsService,
     SearchService,
     ListingsService,
+    ListingReviewsService,
+    ListingReviewDecisionService,
+    ReviewAuthorizationPolicy,
+    SellerReviewHistoryService,
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
   ],
 })

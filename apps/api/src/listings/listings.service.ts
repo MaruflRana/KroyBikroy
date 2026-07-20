@@ -22,9 +22,13 @@ export class ListingsService {
         categoryVersion: { active: true },
         publicLocation: { active: true },
       },
-      include: { category: true, categoryVersion: true },
+      include: { category: true, categoryVersion: true, searchDocument: true },
     });
-    if (!listing) {
+    if (
+      !listing ||
+      listing.searchDocument?.publicationState !== "PUBLISHED" ||
+      listing.searchDocument.listingVersion !== listing.version
+    ) {
       throw new PublicApiException(HttpStatus.NOT_FOUND, {
         code: "listing.not_found",
         messageKey: "errors.listing.notFound",

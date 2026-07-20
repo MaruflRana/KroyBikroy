@@ -637,7 +637,9 @@ describe("guided listing draft API", () => {
       .get("/api/v1/search")
       .query({ q: "Unique synthetic submission 7419" })
       .expect(200);
-    expect(beforeSubmitSearch.body.items).toEqual([]);
+    expect(beforeSubmitSearch.body.items).not.toContainEqual(
+      expect.objectContaining({ id: draft.body.id }),
+    );
 
     const key = randomUUID();
     const submitted = await request(app.getHttpServer())
@@ -689,8 +691,8 @@ describe("guided listing draft API", () => {
       });
     }
     expect(outbox).toHaveLength(1);
-    expect(outbox[0]).toMatchObject({ eventType: "LISTING_SUBMITTED", status: "PENDING" });
-    expect(search.body.items).toEqual([]);
+    expect(outbox[0]).toMatchObject({ eventType: "listing.submitted.v1", status: "PENDING" });
+    expect(search.body.items).not.toContainEqual(expect.objectContaining({ id: draft.body.id }));
     expect(sellerListings.body.items).toContainEqual(
       expect.objectContaining({ id: draft.body.id, status: "SUBMITTED" }),
     );
