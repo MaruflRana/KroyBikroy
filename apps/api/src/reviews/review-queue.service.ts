@@ -5,7 +5,7 @@ import type { ListingReviewQueueDto } from "@kroybikroy/contracts";
 
 import { PublicApiException } from "../common/public-api.exception.js";
 import { PrismaService } from "../database/prisma.service.js";
-import { mapReviewQueueItem, reviewCaseInclude } from "./review-dto.mapper.js";
+import { mapReviewQueueItem, reviewQueueSelect } from "./review-dto.mapper.js";
 import { ReviewAuthorizationPolicy } from "./review-authorization.policy.js";
 import {
   decodeReviewQueueCursor,
@@ -90,7 +90,7 @@ export class ReviewQueueService {
         ...(normalizedStatus ? { status: normalizedStatus } : {}),
         ...(positionWhere ?? {}),
       },
-      include: reviewCaseInclude,
+      select: reviewQueueSelect,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
     });

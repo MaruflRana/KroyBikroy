@@ -193,7 +193,10 @@ describe("Prisma marketplace schema", () => {
   });
 
   it("adds reviewed composite constraints in one non-destructive hardening migration", () => {
+    const schema = readFileSync(schemaPath, "utf8");
     const migration = readFileSync(slice31HardeningMigrationPath, "utf8");
+    const reviewCase = schema.match(/model ListingReviewCase \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
 
     expect(migration).toMatch(/ListingReviewCase_submissionVersionId_listingId_fkey/u);
     expect(migration).toMatch(
@@ -202,6 +205,11 @@ describe("Prisma marketplace schema", () => {
     expect(migration).toMatch(/ListingReviewDecision_resultingListingVersionId_listingId_fkey/u);
     expect(migration).toMatch(/Listing_publication_binding_fkey/u);
     expect(migration).toMatch(/ListingSearchDocument_publication_binding_fkey/u);
+    expect(migration).toMatch(
+      /ListingSearchDocument_publication_binding_fkey[\s\S]*?ON DELETE CASCADE ON UPDATE RESTRICT/u,
+    );
+    expect(reviewCase).toContain("@@index([status, createdAt, id])");
+    expect(reviewCase).toContain("@@index([createdAt, id])");
     expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
   });
 });

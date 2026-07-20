@@ -144,11 +144,8 @@ describe("operations listing review API", () => {
       .set("idempotency-key", randomUUID())
       .send({ expectedVersion: saved.body.version })
       .expect(200);
-    expect(submitted.body).toMatchObject({
-      status: "SUBMITTED",
-      currentCycleNumber: 1,
-      latestReviewNotice: null,
-    });
+    expect(submitted.body).toMatchObject({ status: "SUBMITTED" });
+    expect(submitted.body).not.toHaveProperty("currentCycleNumber");
     const reviewCase = await prisma.listingReviewCase.findFirstOrThrow({
       where: { listingId: created.body.id },
     });
@@ -262,6 +259,7 @@ describe("operations listing review API", () => {
 
   it("rejects invalid limits, malformed cursors, and cursor/filter mismatches", async () => {
     await submitListing(441);
+    await submitListing(456);
     const actor = await reviewer(442);
 
     const defaultPage = await request(app.getHttpServer())
@@ -432,6 +430,37 @@ describe("operations listing review API", () => {
         where: { id: { in: [validVersionId, sameListingVersionId, otherListingVersionId] } },
       });
     }
+  });
+
+  it("keeps legacy draft reads within the DRAFT or SUBMITTED contract", async () => {
+    const submitted = await submitListing(450);
+    const legacySubmitted = await request(app.getHttpServer())
+      .get(`/api/v1/listing-drafts/${submitted.listingId}`)
+      .set("Cookie", submitted.seller.headers.Cookie)
+      .expect(200);
+    expect(legacySubmitted.body.status).toBe("SUBMITTED");
+    expect(legacySubmitted.body).not.toHaveProperty("currentCycleNumber");
+
+    const review = await startReview(451, 452);
+    const legacyList = await request(app.getHttpServer())
+      .get("/api/v1/listing-drafts")
+      .set("Cookie", review.seller.headers.Cookie)
+      .expect(200);
+    expect(legacyList.body.items).not.toContainEqual(
+      expect.objectContaining({ id: review.listingId }),
+    );
+    await request(app.getHttpServer())
+      .get(`/api/v1/listing-drafts/${review.listingId}`)
+      .set("Cookie", review.seller.headers.Cookie)
+      .expect(404);
+    const sellerListing = await request(app.getHttpServer())
+      .get(`/api/v1/seller/listings/${review.listingId}`)
+      .set("Cookie", review.seller.headers.Cookie)
+      .expect(200);
+    expect(sellerListing.body).toMatchObject({
+      status: "IN_REVIEW",
+      currentCycleNumber: 1,
+    });
   });
 
   it("rejects submission when the exact pinned category version is inactive", async () => {
@@ -964,7 +993,7 @@ describe("operations listing review API", () => {
     expect(JSON.stringify(history.body)).not.toContain(restrictedNote);
 
     const saved = await request(app.getHttpServer())
-      .patch(`/api/v1/listing-drafts/${review.listingId}`)
+      .patch(`/api/v1/seller/listings/${review.listingId}/revision`)
       .set(review.seller.headers)
       .send({
         expectedVersion: sellerListing.body.version,
@@ -1274,6 +1303,142 @@ describe("operations listing review API", () => {
       await prisma.outboxEvent.update({
         where: { id: event.id },
         data: { status: "PENDING", availableAt: new Date(), lastError: null },
+      });
+    }
+  });
+
+  it("prevents a publication rebind from relabelling stale projection content", async () => {
+    const review = await startReview(453, 454);
+    await decide(review.reviewer.headers, review.reviewCase.id, {
+      expectedCaseVersion: review.started.body.version,
+      reviewedSubmissionVersionId: review.reviewCase.submissionVersionId,
+      decisionType: "APPROVED",
+      reasonCode: "REVIEW_CHECKLIST_COMPLETED",
+      internalNote: null,
+    }).expect(200);
+    const originalDecision = await prisma.listingReviewDecision.findUniqueOrThrow({
+      where: { caseId: review.reviewCase.id },
+    });
+    const publicationEvent = await prisma.outboxEvent.findUniqueOrThrow({
+      where: {
+        aggregateId_eventType: {
+          aggregateId: originalDecision.resultingListingVersionId ?? "missing",
+          eventType: "listing.published.v1",
+        },
+      },
+    });
+    await prisma.outboxEvent.update({
+      where: { id: publicationEvent.id },
+      data: { status: "PROCESSING", attemptCount: { increment: 1 } },
+    });
+    await processListingOutboxEvent(prisma, publicationEvent.id, publicationEvent.attemptCount + 1);
+
+    const listing = await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } });
+    const projection = await prisma.listingSearchDocument.findUniqueOrThrow({
+      where: { listingId: review.listingId },
+    });
+    const originalBinding = {
+      approvedSubmissionVersionId: listing.approvedSubmissionVersionId,
+      publicationDecisionId: listing.publicationDecisionId,
+      publicationVersionId: listing.publicationVersionId,
+      publicProjectionVersion: listing.publicProjectionVersion,
+    };
+    const nextSubmissionId = randomUUID();
+    const nextPublicationId = randomUUID();
+    const nextCaseId = randomUUID();
+    const nextDecisionId = randomUUID();
+    const nextSubmissionVersion = listing.version + randomInt(100, 1_000);
+    const nextPublicationVersion = nextSubmissionVersion + 1;
+    const submission = await prisma.listingVersion.findUniqueOrThrow({
+      where: { id: review.reviewCase.submissionVersionId },
+    });
+    const reason = await prisma.listingReviewReasonDefinition.findFirstOrThrow({
+      where: { outcome: "APPROVED", active: true },
+    });
+    await prisma.listingVersion.createMany({
+      data: [
+        {
+          id: nextSubmissionId,
+          listingId: review.listingId,
+          version: nextSubmissionVersion,
+          kind: "SUBMISSION",
+          categoryVersionId: submission.categoryVersionId,
+          snapshot: submission.snapshot as Prisma.InputJsonValue,
+          createdByUserId: review.seller.userId,
+        },
+        {
+          id: nextPublicationId,
+          listingId: review.listingId,
+          version: nextPublicationVersion,
+          kind: "REVIEW_APPROVAL",
+          categoryVersionId: submission.categoryVersionId,
+          snapshot: submission.snapshot as Prisma.InputJsonValue,
+          createdByUserId: review.reviewer.userId,
+        },
+      ],
+    });
+    await prisma.listingReviewCase.create({
+      data: {
+        id: nextCaseId,
+        listingId: review.listingId,
+        submissionVersionId: nextSubmissionId,
+        cycleNumber: review.reviewCase.cycleNumber + 1,
+        status: "APPROVED",
+        assignedReviewerId: review.reviewer.userId,
+        claimedAt: new Date(),
+        startedAt: new Date(),
+        completedAt: new Date(),
+      },
+    });
+    await prisma.listingReviewDecision.create({
+      data: {
+        id: nextDecisionId,
+        listingId: review.listingId,
+        caseId: nextCaseId,
+        reviewedSubmissionVersionId: nextSubmissionId,
+        decisionType: "APPROVED",
+        reasonDefinitionId: reason.id,
+        reviewerId: review.reviewer.userId,
+        userNoticeTitleEn: reason.titleEn,
+        userNoticeTitleBn: reason.titleBn,
+        userNoticeExplanationEn: reason.explanationEn,
+        userNoticeExplanationBn: reason.explanationBn,
+        policyVersion: "rebind-regression:1",
+        resultingListingVersionId: nextPublicationId,
+      },
+    });
+    try {
+      await expect(
+        prisma.listing.update({
+          where: { id: review.listingId },
+          data: {
+            approvedSubmissionVersionId: nextSubmissionId,
+            publicationDecisionId: nextDecisionId,
+            publicationVersionId: nextPublicationId,
+            publicProjectionVersion: nextPublicationVersion,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "P2003" });
+      expect(
+        await prisma.listingSearchDocument.findUniqueOrThrow({
+          where: { listingId: review.listingId },
+        }),
+      ).toMatchObject({
+        listingVersion: projection.listingVersion,
+        titleEn: projection.titleEn,
+        approvedSubmissionVersionId: projection.approvedSubmissionVersionId,
+        publicationDecisionId: projection.publicationDecisionId,
+        publicationVersionId: projection.publicationVersionId,
+      });
+    } finally {
+      const current = await prisma.listing.findUniqueOrThrow({ where: { id: review.listingId } });
+      if (current.publicationDecisionId === nextDecisionId) {
+        await prisma.listing.update({ where: { id: review.listingId }, data: originalBinding });
+      }
+      await prisma.listingReviewDecision.deleteMany({ where: { id: nextDecisionId } });
+      await prisma.listingReviewCase.deleteMany({ where: { id: nextCaseId } });
+      await prisma.listingVersion.deleteMany({
+        where: { id: { in: [nextSubmissionId, nextPublicationId] } },
       });
     }
   });

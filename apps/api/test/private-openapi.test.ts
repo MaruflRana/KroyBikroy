@@ -8,6 +8,7 @@ import { configureApp } from "../src/bootstrap.js";
 
 interface SchemaShape {
   type?: string;
+  enum?: unknown[];
   required?: string[];
   additionalProperties?: boolean;
   nullable?: boolean;
@@ -161,6 +162,11 @@ describe("private API OpenAPI contract", () => {
   });
 
   it("documents seller review and operations review contracts exactly", () => {
+    const legacyDraftList = document.paths["/api/v1/listing-drafts"]?.get;
+    const legacyDraft = document.paths["/api/v1/listing-drafts/{id}"]?.get;
+    const sellerListings = document.paths["/api/v1/seller/listings"]?.get;
+    const sellerListing = document.paths["/api/v1/seller/listings/{id}"]?.get;
+    const revision = document.paths["/api/v1/seller/listings/{id}/revision"]?.patch;
     const resubmit = document.paths["/api/v1/listing-drafts/{id}/resubmit"]?.post;
     const history = document.paths["/api/v1/seller/listings/{id}/review-history"]?.get;
     const queue = document.paths["/api/v1/ops/listing-reviews"]?.get;
@@ -169,9 +175,53 @@ describe("private API OpenAPI contract", () => {
     const release = document.paths["/api/v1/ops/listing-reviews/{caseId}/release"]?.post;
     const start = document.paths["/api/v1/ops/listing-reviews/{caseId}/start"]?.post;
     const decision = document.paths["/api/v1/ops/listing-reviews/{caseId}/decisions"]?.post;
-    if (!resubmit || !history || !queue || !detail || !claim || !release || !start || !decision) {
+    if (
+      !legacyDraftList ||
+      !legacyDraft ||
+      !sellerListings ||
+      !sellerListing ||
+      !revision ||
+      !resubmit ||
+      !history ||
+      !queue ||
+      !detail ||
+      !claim ||
+      !release ||
+      !start ||
+      !decision
+    ) {
       throw new Error("Missing Slice 3 private operation");
     }
+    const legacyItem = responseSchema(legacyDraftList, 200).properties?.items?.items;
+    const sellerItem = responseSchema(sellerListings, 200).properties?.items?.items;
+    expect(legacyItem?.properties?.status?.enum).toEqual(["DRAFT", "SUBMITTED"]);
+    expect(legacyItem?.required).not.toContain("currentCycleNumber");
+    expect(responseSchema(legacyDraft, 200).properties?.status?.enum).toEqual([
+      "DRAFT",
+      "SUBMITTED",
+    ]);
+    expect(sellerItem?.properties?.status?.enum).toEqual([
+      "DRAFT",
+      "SUBMITTED",
+      "IN_REVIEW",
+      "NEEDS_REVISION",
+      "REJECTED",
+      "PUBLISHED",
+    ]);
+    expect(sellerItem?.required).toContain("currentCycleNumber");
+    expect(responseSchema(sellerListing, 200).required).toContain("publicationProcessingState");
+    expect(revision.security).toContainEqual({ kb_session: [] });
+    expect(revision.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ in: "header", name: "origin", required: true }),
+        expect.objectContaining({ in: "header", name: "x-csrf-token", required: true }),
+      ]),
+    );
+    expect(jsonSchema(revision)).toMatchObject({
+      required: ["expectedVersion"],
+      additionalProperties: false,
+    });
+    expect(responseSchema(revision, 200).required).toContain("publicationProcessingState");
 
     for (const operation of [resubmit, claim, release, start, decision]) {
       expectAuthenticatedMutation(operation);
@@ -226,6 +276,7 @@ describe("private API OpenAPI contract", () => {
     }
 
     expectErrorStatuses(resubmit, [400, 401, 403, 404, 409]);
+    expectErrorStatuses(revision, [400, 401, 403, 404, 409]);
     expectErrorStatuses(history, [401, 404]);
     expectErrorStatuses(queue, [400, 401, 403]);
     expectErrorStatuses(detail, [401, 403, 404]);

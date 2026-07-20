@@ -369,33 +369,38 @@ test("mobile seller status works and operations controls stay read-only", async 
   await page.getByLabel("Display name").fill("Synthetic mobile status seller");
   await page.getByText("Individual seller", { exact: true }).click();
   await page.getByRole("button", { name: "Complete onboarding" }).click();
-  const listingId = await createAndSubmit(page, `Synthetic mobile review status ${unique}`);
+  const title = `Synthetic mobile review status ${unique}`;
+  const listingId = await createAndSubmit(page, title);
   await page.goto(`/seller/listings/${listingId}?lang=en`);
   await expect(
     page.getByText("Waiting for an operations reviewer", { exact: false }),
   ).toBeVisible();
 
   const reviewerContext = await browser.newContext({
-    viewport: { width: 412, height: 915 },
+    viewport: { width: 1280, height: 900 },
     isMobile: true,
     hasTouch: true,
   });
   const reviewerPage = await reviewerContext.newPage();
-  await signIn(reviewerPage, "01700000302", "/ops/listing-reviews");
+  await signIn(reviewerPage, "01700000301", "/ops/listing-reviews");
   await expect(reviewerPage).toHaveURL(/\/ops\/listing-reviews/u);
   await expect(reviewerPage.getByRole("heading", { name: "Listing review queue" })).toBeVisible();
-  const firstCase = reviewerPage.getByRole("link", { name: "Open exact snapshot" }).first();
-  if (await firstCase.isVisible()) {
-    await Promise.all([
-      reviewerPage.waitForURL(/\/ops\/listing-reviews\/[^/?]+(?:\?.*)?$/u),
-      firstCase.click(),
-    ]);
-    await expect(reviewerPage.getByText(/Review actions are read-only/)).toBeVisible();
-    await expect(
-      reviewerPage.getByRole("button", {
-        name: /Claim case|Start review|Record immutable decision/,
-      }),
-    ).toHaveCount(0);
-  }
+  const row = reviewerPage.getByRole("row").filter({ hasText: title });
+  await expect(row).toHaveCount(1);
+  await Promise.all([
+    reviewerPage.waitForURL(/\/ops\/listing-reviews\/[^/?]+(?:\?.*)?$/u),
+    row.getByRole("link", { name: "Open exact snapshot" }).click(),
+  ]);
+  await expect(reviewerPage.getByRole("button", { name: "Claim case" })).toBeVisible();
+  const exactCaseUrl = reviewerPage.url();
+
+  await reviewerPage.setViewportSize({ width: 412, height: 915 });
+  await reviewerPage.goto(exactCaseUrl);
+  await expect(reviewerPage.getByText(/Review actions are read-only/)).toBeVisible();
+  await expect(
+    reviewerPage.getByRole("button", {
+      name: /Claim case|Start review|Record immutable decision/,
+    }),
+  ).toHaveCount(0);
   await reviewerContext.close();
 });

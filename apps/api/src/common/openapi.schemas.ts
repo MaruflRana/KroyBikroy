@@ -240,25 +240,63 @@ const publicAttributesSchema: SchemaObject = {
   },
 };
 
+const listingDraftRequired = [
+  "id",
+  "version",
+  "status",
+  "intent",
+  "title",
+  "description",
+  "category",
+  "price",
+  "publicLocation",
+  "publicAttributes",
+  "sellerType",
+  "owner",
+  "imagePath",
+  "mediaNotice",
+  "updatedAt",
+  "testDataLabel",
+];
+
+const listingDraftProperties: NonNullable<SchemaObject["properties"]> = {
+  id: { type: "string", format: "uuid" },
+  version: { type: "integer", minimum: 1 },
+  status: { type: "string", enum: ["DRAFT", "SUBMITTED"] },
+  intent: { type: "string", enum: ["BUY", "RENT", "SERVICE", "JOB"] },
+  title: localizedTextSchema,
+  description: localizedTextSchema,
+  category: categorySchema,
+  price: listingPriceSchema,
+  publicLocation: { ...locationSchema, nullable: true },
+  publicAttributes: publicAttributesSchema,
+  sellerType: { type: "string", enum: ["INDIVIDUAL", "BUSINESS"] },
+  owner: {
+    type: "object",
+    required: ["type", "id"],
+    additionalProperties: false,
+    properties: {
+      type: { type: "string", enum: ["INDIVIDUAL", "ORGANIZATION"] },
+      id: { type: "string" },
+    },
+  },
+  imagePath: { type: "string" },
+  mediaNotice: localizedTextSchema,
+  updatedAt: { type: "string", format: "date-time" },
+  testDataLabel: { type: "string", enum: ["Demonstration data"] },
+};
+
 export const listingDraftSchema: SchemaObject = {
   type: "object",
+  required: listingDraftRequired,
+  additionalProperties: false,
+  properties: listingDraftProperties,
+};
+
+export const sellerListingSchema: SchemaObject = {
+  type: "object",
   required: [
-    "id",
-    "version",
-    "status",
-    "intent",
-    "title",
-    "description",
-    "category",
-    "price",
-    "publicLocation",
-    "publicAttributes",
-    "sellerType",
-    "owner",
-    "imagePath",
-    "mediaNotice",
-    "updatedAt",
-    "testDataLabel",
+    ...listingDraftRequired,
     "currentCycleNumber",
     "permittedActions",
     "publicationProcessingState",
@@ -268,34 +306,15 @@ export const listingDraftSchema: SchemaObject = {
   ],
   additionalProperties: false,
   properties: {
-    id: { type: "string", format: "uuid" },
-    version: { type: "integer", minimum: 1 },
+    ...listingDraftProperties,
     status: sellerListingStatusSchema,
-    intent: { type: "string", enum: ["BUY", "RENT", "SERVICE", "JOB"] },
-    title: localizedTextSchema,
-    description: localizedTextSchema,
-    category: categorySchema,
-    price: listingPriceSchema,
-    publicLocation: { ...locationSchema, nullable: true },
-    publicAttributes: publicAttributesSchema,
-    sellerType: { type: "string", enum: ["INDIVIDUAL", "BUSINESS"] },
-    owner: {
-      type: "object",
-      required: ["type", "id"],
-      additionalProperties: false,
-      properties: {
-        type: { type: "string", enum: ["INDIVIDUAL", "ORGANIZATION"] },
-        id: { type: "string" },
-      },
-    },
-    imagePath: { type: "string" },
-    mediaNotice: localizedTextSchema,
-    updatedAt: { type: "string", format: "date-time" },
-    testDataLabel: { type: "string", enum: ["Demonstration data"] },
     currentCycleNumber: { type: "integer", minimum: 1, nullable: true },
     permittedActions: {
       type: "array",
-      items: { type: "string", enum: ["EDIT", "PREVIEW", "SUBMIT", "RESUBMIT", "VIEW_PUBLIC"] },
+      items: {
+        type: "string",
+        enum: ["EDIT", "PREVIEW", "SUBMIT", "RESUBMIT", "VIEW_PUBLIC"],
+      },
     },
     publicationProcessingState: {
       type: "string",
@@ -325,6 +344,13 @@ export const listingDraftListSchema: SchemaObject = {
   required: ["items"],
   additionalProperties: false,
   properties: { items: { type: "array", items: listingDraftSchema } },
+};
+
+export const sellerListingListSchema: SchemaObject = {
+  type: "object",
+  required: ["items"],
+  additionalProperties: false,
+  properties: { items: { type: "array", items: sellerListingSchema } },
 };
 
 export const postingConfigurationSchema: SchemaObject = {

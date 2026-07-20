@@ -5,7 +5,12 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Locale, PostingConfigurationDto, SellerListingDto } from "@kroybikroy/contracts";
+import type {
+  ListingDraftDto,
+  Locale,
+  PostingConfigurationDto,
+  SellerListingDto,
+} from "@kroybikroy/contracts";
 import { Money } from "@kroybikroy/ui";
 
 import { idempotencyKey, privateApi, PrivateApiError } from "../lib/private-api";
@@ -158,7 +163,7 @@ export function NewDraftClient({ locale }: { locale: Locale }) {
     setBusy(true);
     setError("");
     try {
-      const draft = await privateApi<SellerListingDto>("/listing-drafts", {
+      const draft = await privateApi<ListingDraftDto>("/listing-drafts", {
         method: "POST",
         headers: { "idempotency-key": createCommand.current.key },
         body: JSON.stringify({ intent, categoryId }),
@@ -391,7 +396,7 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
   async function load({ discardRecovery = false }: { discardRecovery?: boolean } = {}) {
     try {
       const [loadedDraft, loadedConfiguration] = await Promise.all([
-        privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`),
+        privateApi<SellerListingDto>(`/seller/listings/${encodeURIComponent(draftId)}`),
         privateApi<PostingConfigurationDto>("/posting/configuration"),
       ]);
       if (loadedDraft.status !== "DRAFT" && loadedDraft.status !== "NEEDS_REVISION") {
@@ -454,7 +459,9 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
         setSaveState("saving");
         try {
           const saved = await privateApi<SellerListingDto>(
-            `/listing-drafts/${encodeURIComponent(currentDraft.id)}`,
+            currentDraft.status === "NEEDS_REVISION"
+              ? `/seller/listings/${encodeURIComponent(currentDraft.id)}/revision`
+              : `/listing-drafts/${encodeURIComponent(currentDraft.id)}`,
             {
               method: "PATCH",
               body: JSON.stringify({ expectedVersion: currentDraft.version, ...payload }),
@@ -849,7 +856,7 @@ export function DraftPreviewClient({
   const submitCommand = useRef<{ version: number; key: string } | null>(null);
 
   useEffect(() => {
-    void privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+    void privateApi<SellerListingDto>(`/seller/listings/${encodeURIComponent(draftId)}`)
       .then(setDraft)
       .catch(handlePrivateError);
   }, [draftId]);
@@ -863,7 +870,7 @@ export function DraftPreviewClient({
     setError("");
     try {
       const endpoint = draft.status === "NEEDS_REVISION" ? "resubmit" : "submit";
-      await privateApi<SellerListingDto>(
+      await privateApi<ListingDraftDto | SellerListingDto>(
         `/listing-drafts/${encodeURIComponent(draft.id)}/${endpoint}`,
         {
           method: "POST",
@@ -987,7 +994,7 @@ export function SubmittedClient({ locale, draftId }: { locale: Locale; draftId: 
   const handlePrivateError = usePrivateRoute(locale);
   const [draft, setDraft] = useState<SellerListingDto | null>(null);
   useEffect(() => {
-    void privateApi<SellerListingDto>(`/listing-drafts/${encodeURIComponent(draftId)}`)
+    void privateApi<SellerListingDto>(`/seller/listings/${encodeURIComponent(draftId)}`)
       .then((loaded) => {
         if (loaded.status !== "SUBMITTED") {
           router.replace(listingStatusRoute(draftId, locale, loaded.status));

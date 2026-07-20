@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
   ListingReviewCaseStatus,
@@ -12,6 +12,7 @@ import type {
 } from "@kroybikroy/contracts";
 
 import { privateApi, PrivateApiError } from "../lib/private-api";
+import { createLatestRequestFence } from "../lib/latest-request-fence";
 import { signInHref } from "../lib/return-to";
 
 const copy = {
@@ -103,8 +104,10 @@ export function SellerReviewStatus({ listingId, locale }: { listingId: string; l
   const [listing, setListing] = useState<SellerListingDto | null>(null);
   const [history, setHistory] = useState<SellerReviewHistoryDto | null>(null);
   const [error, setError] = useState("");
+  const requestFence = useRef(createLatestRequestFence());
 
   async function load() {
+    const request = requestFence.current.begin();
     try {
       const [nextListing, nextHistory] = await Promise.all([
         privateApi<SellerListingDto>(`/seller/listings/${encodeURIComponent(listingId)}`),
@@ -112,10 +115,12 @@ export function SellerReviewStatus({ listingId, locale }: { listingId: string; l
           `/seller/listings/${encodeURIComponent(listingId)}/review-history`,
         ),
       ]);
+      if (!requestFence.current.isCurrent(request)) return;
       setListing(nextListing);
       setHistory(nextHistory);
       setError("");
     } catch (caught) {
+      if (!requestFence.current.isCurrent(request)) return;
       if (caught instanceof PrivateApiError && caught.status === 401) {
         router.replace(signInHref(locale, `/seller/listings/${listingId}?lang=${locale}`));
       } else {
@@ -128,12 +133,23 @@ export function SellerReviewStatus({ listingId, locale }: { listingId: string; l
 
   useEffect(() => {
     void load();
+    return () => requestFence.current.invalidate();
   }, [listingId]);
 
   useEffect(() => {
     if (listing?.publicationProcessingState !== "PREPARING_PUBLICATION") return;
-    const timer = window.setInterval(() => void load(), 2_000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timer: number;
+    function poll() {
+      void load().finally(() => {
+        if (!cancelled) timer = window.setTimeout(poll, 2_000);
+      });
+    }
+    timer = window.setTimeout(poll, 2_000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [listing?.publicationProcessingState]);
 
   if (error)

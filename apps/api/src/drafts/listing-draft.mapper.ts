@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 
-import type { SellerListingDto, SellerListingStatus } from "@kroybikroy/contracts";
+import type { ListingDraftDto, SellerListingDto, SellerListingStatus } from "@kroybikroy/contracts";
 import { parsePublicAttributeSchema, validatePublicAttributes } from "@kroybikroy/domain";
 
 export const draftInclude = {
@@ -134,6 +134,34 @@ export function mapDraft(listing: DraftRecord): SellerListingDto {
     publicSlug: projectionReady ? listing.slug : null,
     appealAvailable: false,
   };
+}
+
+export function toListingDraftDto(listing: ListingDraftDto | SellerListingDto): ListingDraftDto {
+  if (listing.status !== "DRAFT" && listing.status !== "SUBMITTED") {
+    throw new Error("A non-draft lifecycle listing reached the legacy draft mapper.");
+  }
+  return {
+    id: listing.id,
+    version: listing.version,
+    status: listing.status,
+    intent: listing.intent,
+    title: listing.title,
+    description: listing.description,
+    category: listing.category,
+    price: listing.price,
+    publicLocation: listing.publicLocation,
+    publicAttributes: listing.publicAttributes,
+    sellerType: listing.sellerType,
+    owner: listing.owner,
+    imagePath: listing.imagePath,
+    mediaNotice: listing.mediaNotice,
+    updatedAt: listing.updatedAt,
+    testDataLabel: listing.testDataLabel,
+  };
+}
+
+export function mapListingDraft(listing: DraftRecord): ListingDraftDto {
+  return toListingDraftDto(mapDraft(listing));
 }
 
 function json(value: unknown): Prisma.InputJsonValue {

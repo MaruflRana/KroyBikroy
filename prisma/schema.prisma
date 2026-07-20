@@ -508,7 +508,8 @@ model ListingReviewCase {
 
   @@unique([listingId, cycleNumber])
   @@unique([id, submissionVersionId, listingId])
-  @@index([status, createdAt])
+  @@index([status, createdAt, id])
+  @@index([createdAt, id])
   @@index([assignedReviewerId, status, updatedAt])
 }
 

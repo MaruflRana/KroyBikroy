@@ -50,14 +50,14 @@ function ReviewQueueTable({ items }: { items: ListingReviewQueueItemDto[] }) {
       <table className="operations-table">
         <thead>
           <tr>
-            <th>Cycle</th>
-            <th>Listing</th>
-            <th>Category</th>
-            <th>Location</th>
-            <th>Seller</th>
-            <th>Status</th>
-            <th>Assignment</th>
-            <th />
+            <th scope="col">Cycle</th>
+            <th scope="col">Listing</th>
+            <th scope="col">Category</th>
+            <th scope="col">Location</th>
+            <th scope="col">Seller</th>
+            <th scope="col">Status</th>
+            <th scope="col">Assignment</th>
+            <th scope="col">Actions</th>
           </tr>
         </thead>
         <tbody>

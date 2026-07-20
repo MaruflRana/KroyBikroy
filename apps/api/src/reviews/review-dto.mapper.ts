@@ -14,8 +14,31 @@ export const reviewCaseInclude = {
   decision: { include: { reasonDefinition: true, resultingListingVersion: true } },
 } satisfies Prisma.ListingReviewCaseInclude;
 
+export const reviewQueueSelect = {
+  id: true,
+  listingId: true,
+  cycleNumber: true,
+  status: true,
+  version: true,
+  assignedReviewerId: true,
+  createdAt: true,
+  updatedAt: true,
+  listing: { select: { sellerType: true, category: { select: { id: true, slug: true } } } },
+  submissionVersion: {
+    select: {
+      snapshot: true,
+      categoryVersionId: true,
+      categoryVersion: { select: { labelEn: true, labelBn: true } },
+    },
+  },
+} satisfies Prisma.ListingReviewCaseSelect;
+
 export type ReviewCaseRecord = Prisma.ListingReviewCaseGetPayload<{
   include: typeof reviewCaseInclude;
+}>;
+
+export type ReviewQueueRecord = Prisma.ListingReviewCaseGetPayload<{
+  select: typeof reviewQueueSelect;
 }>;
 
 function record(value: Prisma.JsonValue): Record<string, Prisma.JsonValue> {
@@ -95,10 +118,14 @@ export function mapReviewSnapshot(reviewCase: ReviewCaseRecord): ReviewListingSn
 }
 
 export function mapReviewQueueItem(
-  reviewCase: ReviewCaseRecord,
+  reviewCase: ReviewQueueRecord,
   userId: string,
 ): ListingReviewQueueItemDto {
-  const snapshot = mapReviewSnapshot(reviewCase);
+  const snapshot = record(reviewCase.submissionVersion.snapshot);
+  const location = record(snapshot.publicLocation ?? null);
+  if (typeof location.id !== "string") {
+    throw new Error("Review queue submission snapshot has no public location.");
+  }
   return {
     id: reviewCase.id,
     listingId: reviewCase.listingId,
@@ -106,10 +133,18 @@ export function mapReviewQueueItem(
     status: reviewCase.status,
     version: reviewCase.version,
     assignedToCurrentActor: reviewCase.assignedReviewerId === userId,
-    title: snapshot.title,
-    category: snapshot.category,
-    publicLocation: snapshot.publicLocation,
-    sellerType: snapshot.sellerType,
+    title: text(snapshot.title),
+    category: {
+      id: reviewCase.listing.category.id,
+      slug: reviewCase.listing.category.slug,
+      label: {
+        en: reviewCase.submissionVersion.categoryVersion.labelEn,
+        bn: reviewCase.submissionVersion.categoryVersion.labelBn,
+      },
+      versionId: reviewCase.submissionVersion.categoryVersionId,
+    },
+    publicLocation: { id: location.id, label: text(location.label), approximate: true },
+    sellerType: reviewCase.listing.sellerType,
     createdAt: reviewCase.createdAt.toISOString(),
     updatedAt: reviewCase.updatedAt.toISOString(),
   };

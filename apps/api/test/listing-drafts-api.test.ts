@@ -611,7 +611,7 @@ describe("guided listing draft API", () => {
     ).toBe(2);
   });
 
-  it("hydrates preserved Slice 2 create and submit idempotency responses", async () => {
+  it("replays preserved Slice 2 idempotency responses without widening the draft contract", async () => {
     const actor = await seller(220);
     const createKey = randomUUID();
     const created = await createDraft(actor.headers, createKey).expect(201);
@@ -672,13 +672,8 @@ describe("guided listing draft API", () => {
       id: created.body.id,
       version: created.body.version,
       status: "DRAFT",
-      currentCycleNumber: null,
-      permittedActions: ["EDIT", "PREVIEW", "SUBMIT"],
-      publicationProcessingState: "NOT_APPLICABLE",
-      latestReviewNotice: null,
-      publicSlug: null,
-      appealAvailable: false,
     });
+    expect(replayedCreate.body).not.toHaveProperty("currentCycleNumber");
 
     const replayedSubmit = await request(app.getHttpServer())
       .post(`/api/v1/listing-drafts/${created.body.id}/submit`)
@@ -690,13 +685,8 @@ describe("guided listing draft API", () => {
       id: created.body.id,
       version: submitted.body.version,
       status: "SUBMITTED",
-      currentCycleNumber: 1,
-      permittedActions: [],
-      publicationProcessingState: "NOT_APPLICABLE",
-      latestReviewNotice: null,
-      publicSlug: null,
-      appealAvailable: false,
     });
+    expect(replayedSubmit.body).not.toHaveProperty("currentCycleNumber");
   });
 
   it("submits atomically and keeps DRAFT and SUBMITTED listings non-public", async () => {

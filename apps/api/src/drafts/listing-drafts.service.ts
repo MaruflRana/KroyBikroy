@@ -2,7 +2,11 @@ import { HttpStatus, Inject, Injectable } from "@nestjs/common";
 import { Prisma, type ListingMode } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
-import type { PostingConfigurationDto, SellerListingDto } from "@kroybikroy/contracts";
+import type {
+  ListingDraftDto,
+  PostingConfigurationDto,
+  SellerListingDto,
+} from "@kroybikroy/contracts";
 import {
   DraftValidationError,
   parsePublicAttributeSchema,
@@ -17,7 +21,9 @@ import {
   type DraftRecord,
   imageForCategory,
   mapDraft,
+  mapListingDraft,
   snapshot,
+  toListingDraftDto,
 } from "./listing-draft.mapper.js";
 
 const allowedUpdateFields = new Set([
@@ -89,6 +95,13 @@ function hydrateListingReplay(
     publicSlug: null,
     appealAvailable: false,
   } as unknown as SellerListingDto;
+}
+
+function legacyListingReplay(responseBody: Prisma.JsonValue): ListingDraftDto {
+  if (typeof responseBody !== "object" || responseBody === null || Array.isArray(responseBody)) {
+    throw new Error("Stored listing idempotency response must be an object.");
+  }
+  return toListingDraftDto(responseBody as unknown as ListingDraftDto | SellerListingDto);
 }
 
 @Injectable()
@@ -242,7 +255,7 @@ export class ListingDraftsService {
     userId: string,
     keyValue: string | undefined,
     input: unknown,
-  ): Promise<SellerListingDto> {
+  ): Promise<ListingDraftDto> {
     const key = this.validateIdempotencyKey(keyValue);
     if (
       typeof input !== "object" ||
@@ -287,8 +300,8 @@ export class ListingDraftsService {
           "errors.listing.draftNotFound",
         );
       }
-      const accessible = await this.findAccessible(userId, existing.listingId);
-      return hydrateListingReplay(existing.responseBody, mapDraft(accessible));
+      await this.findAccessible(userId, existing.listingId);
+      return legacyListingReplay(existing.responseBody);
     }
     const listingId = randomUUID();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1_000);
@@ -339,7 +352,7 @@ export class ListingDraftsService {
           },
           include: draftInclude,
         });
-        const dto = mapDraft(listing);
+        const dto = mapListingDraft(listing);
         await transaction.listingVersion.create({
           data: {
             id: randomUUID(),
@@ -398,8 +411,8 @@ export class ListingDraftsService {
               "errors.listing.draftNotFound",
             );
           }
-          const accessible = await this.findAccessible(userId, raced.listingId);
-          return hydrateListingReplay(raced.responseBody, mapDraft(accessible));
+          await this.findAccessible(userId, raced.listingId);
+          return legacyListingReplay(raced.responseBody);
         }
         if (raced) {
           return fail(
@@ -502,17 +515,26 @@ export class ListingDraftsService {
     return rows.length === 1;
   }
 
-  async get(userId: string, listingId: string): Promise<SellerListingDto> {
+  async getDraft(userId: string, listingId: string): Promise<ListingDraftDto> {
+    const listing = await this.findAccessible(userId, listingId);
+    if (listing.status !== "DRAFT" && listing.status !== "SUBMITTED") {
+      return fail(HttpStatus.NOT_FOUND, "listing.draft_not_found", "errors.listing.draftNotFound");
+    }
+    return mapListingDraft(listing);
+  }
+
+  async getSellerListing(userId: string, listingId: string): Promise<SellerListingDto> {
     return mapDraft(await this.findAccessible(userId, listingId));
   }
 
-  async list(userId: string): Promise<{ items: SellerListingDto[] }> {
+  private async listAccessible(
+    userId: string,
+    statuses: ("DRAFT" | "SUBMITTED" | "IN_REVIEW" | "NEEDS_REVISION" | "REJECTED" | "PUBLISHED")[],
+  ): Promise<DraftRecord[]> {
     const listings = await this.prisma.listing.findMany({
       where: {
         origin: "USER_CREATED",
-        status: {
-          in: ["DRAFT", "SUBMITTED", "IN_REVIEW", "NEEDS_REVISION", "REJECTED", "PUBLISHED"],
-        },
+        status: { in: statuses },
         OR: [
           { ownerUserId: userId },
           {
@@ -527,6 +549,23 @@ export class ListingDraftsService {
       include: draftInclude,
       orderBy: { updatedAt: "desc" },
     });
+    return listings;
+  }
+
+  async listDrafts(userId: string): Promise<{ items: ListingDraftDto[] }> {
+    const listings = await this.listAccessible(userId, ["DRAFT", "SUBMITTED"]);
+    return { items: listings.map(mapListingDraft) };
+  }
+
+  async listSellerListings(userId: string): Promise<{ items: SellerListingDto[] }> {
+    const listings = await this.listAccessible(userId, [
+      "DRAFT",
+      "SUBMITTED",
+      "IN_REVIEW",
+      "NEEDS_REVISION",
+      "REJECTED",
+      "PUBLISHED",
+    ]);
     return { items: listings.map(mapDraft) };
   }
 
@@ -546,7 +585,24 @@ export class ListingDraftsService {
     throw error;
   }
 
-  async update(userId: string, listingId: string, input: unknown): Promise<SellerListingDto> {
+  async update(userId: string, listingId: string, input: unknown): Promise<ListingDraftDto> {
+    return toListingDraftDto(await this.updateCommand(userId, listingId, input, "DRAFT"));
+  }
+
+  async updateRevision(
+    userId: string,
+    listingId: string,
+    input: unknown,
+  ): Promise<SellerListingDto> {
+    return this.updateCommand(userId, listingId, input, "NEEDS_REVISION");
+  }
+
+  private async updateCommand(
+    userId: string,
+    listingId: string,
+    input: unknown,
+    requiredStatus: "DRAFT" | "NEEDS_REVISION",
+  ): Promise<SellerListingDto> {
     if (
       typeof input !== "object" ||
       input === null ||
@@ -564,7 +620,7 @@ export class ListingDraftsService {
       );
     }
     const current = await this.findAccessible(userId, listingId);
-    if (current.status !== "DRAFT" && current.status !== "NEEDS_REVISION") {
+    if (current.status !== requiredStatus) {
       return fail(
         HttpStatus.CONFLICT,
         "listing.submitted_read_only",
@@ -693,7 +749,7 @@ export class ListingDraftsService {
           id: randomUUID(),
           listingId,
           version: listing.version,
-          kind: current.status === "NEEDS_REVISION" ? "REVISION_SAVE" : "DRAFT_SAVE",
+          kind: requiredStatus === "NEEDS_REVISION" ? "REVISION_SAVE" : "DRAFT_SAVE",
           categoryVersionId: listing.categoryVersionId,
           snapshot: snapshot(listing),
           createdByUserId: userId,
@@ -705,7 +761,7 @@ export class ListingDraftsService {
           actorType: "USER",
           actorId: userId,
           action:
-            current.status === "NEEDS_REVISION"
+            requiredStatus === "NEEDS_REVISION"
               ? "LISTING_REVISION_SAVED"
               : "LISTING_DRAFT_UPDATED",
           objectType: "LISTING",
@@ -778,8 +834,8 @@ export class ListingDraftsService {
     listingId: string,
     keyValue: string | undefined,
     input: unknown,
-  ): Promise<SellerListingDto> {
-    return this.submitCommand(userId, listingId, keyValue, input, false);
+  ): Promise<ListingDraftDto> {
+    return toListingDraftDto(await this.submitCommand(userId, listingId, keyValue, input, false));
   }
 
   async resubmit(

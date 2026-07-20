@@ -117,6 +117,10 @@ CREATE UNIQUE INDEX "ListingReviewDecision_id_reviewedSubmissionVersionId_result
   ON "ListingReviewDecision"("id", "reviewedSubmissionVersionId", "resultingListingVersionId", "listingId");
 CREATE UNIQUE INDEX "Listing_id_approvedSubmissionVersionId_publicationDecisionId_publicationVersionId_publicProjectionVersion_key"
   ON "Listing"("id", "approvedSubmissionVersionId", "publicationDecisionId", "publicationVersionId", "publicProjectionVersion");
+CREATE INDEX "ListingReviewCase_status_createdAt_id_idx"
+  ON "ListingReviewCase"("status", "createdAt", "id");
+CREATE INDEX "ListingReviewCase_createdAt_id_idx"
+  ON "ListingReviewCase"("createdAt", "id");
 
 ALTER TABLE "ListingReviewDecision" ADD CONSTRAINT "ListingReviewDecision_listingId_fkey"
   FOREIGN KEY ("listingId") REFERENCES "Listing"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -151,7 +155,7 @@ ALTER TABLE "ListingSearchDocument" ADD CONSTRAINT "ListingSearchDocument_public
 ALTER TABLE "ListingSearchDocument" ADD CONSTRAINT "ListingSearchDocument_publication_binding_fkey"
   FOREIGN KEY ("listingId", "approvedSubmissionVersionId", "publicationDecisionId", "publicationVersionId", "listingVersion")
   REFERENCES "Listing"("id", "approvedSubmissionVersionId", "publicationDecisionId", "publicationVersionId", "publicProjectionVersion")
-  ON DELETE CASCADE ON UPDATE CASCADE;
+  ON DELETE CASCADE ON UPDATE RESTRICT;
 
 ALTER TABLE "Listing" ADD CONSTRAINT "Listing_publication_binding_complete_check" CHECK (
   (
