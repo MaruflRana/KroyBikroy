@@ -72,6 +72,11 @@ export interface PublicListingDto {
   freshnessAt: string;
   publishedAt: string;
   imagePath: string;
+  interactionPolicy?: {
+    policyVersion: number;
+    allowedRequestTypes: ("CONTACT" | "VISIT" | "INSPECTION" | "RENTAL")[];
+    requestedTimeTypes: ("CONTACT" | "VISIT" | "INSPECTION" | "RENTAL")[];
+  };
   testDataLabel: "Demonstration data";
 }
 

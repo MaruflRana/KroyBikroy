@@ -25,7 +25,11 @@ export class ListingsService {
           OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
         },
       },
-      include: { category: true, categoryVersion: true, listing: true },
+      include: {
+        category: true,
+        categoryVersion: { include: { interactionPolicy: true } },
+        listing: true,
+      },
     });
     const current =
       document?.listing.origin === "SEEDED"

@@ -75,7 +75,11 @@ export class SearchService {
           : { freshnessAt: "desc" };
     const documents = await this.prisma.listingSearchDocument.findMany({
       where,
-      include: { listing: true, category: true, categoryVersion: true },
+      include: {
+        listing: true,
+        category: true,
+        categoryVersion: { include: { interactionPolicy: true } },
+      },
       orderBy,
       take: 60,
     });

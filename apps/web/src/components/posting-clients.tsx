@@ -1067,6 +1067,12 @@ export function SellerOverviewClient({ locale }: { locale: Locale }) {
         <Link className="secondary-action" href={`/seller/listings?lang=${locale}`}>
           {t.myListings}
         </Link>
+        <Link className="secondary-action" href={`/seller/leads?lang=${locale}`}>
+          {locale === "bn" ? "লিড" : "Leads"}
+        </Link>
+        <Link className="secondary-action" href={`/seller/requirements?lang=${locale}`}>
+          {locale === "bn" ? "মিল থাকা চাহিদা" : "Matching requirements"}
+        </Link>
       </div>
     </section>
   );

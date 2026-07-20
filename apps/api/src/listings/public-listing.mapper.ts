@@ -6,7 +6,7 @@ import { toPublicListingDto } from "@kroybikroy/domain";
 export type PublicProjectionRecord = Prisma.ListingSearchDocumentGetPayload<{
   include: {
     category: true;
-    categoryVersion: true;
+    categoryVersion: { include: { interactionPolicy: true } };
   };
 }>;
 
@@ -50,7 +50,7 @@ export function mapPublicListing(document: PublicProjectionRecord): PublicListin
   if (!Number.isSafeInteger(amountMinor))
     throw new Error("Listing price exceeds public JSON precision.");
 
-  return toPublicListingDto({
+  const listing = toPublicListingDto({
     id: document.listingId,
     slug: document.slug,
     title: { en: document.titleEn, bn: document.titleBn },
@@ -77,4 +77,17 @@ export function mapPublicListing(document: PublicProjectionRecord): PublicListin
     imagePath: document.imagePath,
     testDataLabel: "Demonstration data",
   });
+  const policy = document.categoryVersion.interactionPolicy;
+  return {
+    ...listing,
+    ...(policy?.active
+      ? {
+          interactionPolicy: {
+            policyVersion: policy.policyVersion,
+            allowedRequestTypes: policy.allowedRequestTypes,
+            requestedTimeTypes: policy.requestedTimeTypes,
+          },
+        }
+      : {}),
+  };
 }

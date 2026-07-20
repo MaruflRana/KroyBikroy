@@ -5,6 +5,7 @@ import { DemonstrationLabel, Money } from "@kroybikroy/ui";
 
 import { AttributeList } from "../../../components/attribute-list";
 import { PublicShell } from "../../../components/public-shell";
+import { ListingInteractionActions } from "../../../components/saved-request-clients";
 import { getListing } from "../../../lib/api";
 import { copy, getLocale } from "../../../lib/locale";
 import { buildUrl } from "../../../lib/urls";
@@ -78,9 +79,7 @@ export default async function ListingPage({
                   ? "এই স্লাইসে কোনো পাবলিক যোগাযোগ তথ্য দেখানো হয় না।"
                   : "No public contact details are shown in this slice."}
               </p>
-              <button disabled type="button">
-                {locale === "bn" ? "যোগাযোগ পরে আসবে" : "Contact comes later"}
-              </button>
+              <ListingInteractionActions listing={listing} locale={locale} />
             </div>
             <div className="safety-card">
               <strong>

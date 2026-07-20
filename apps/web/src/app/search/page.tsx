@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { DemonstrationLabel } from "@kroybikroy/ui";
 
-import { ListingCard } from "../../components/listing-card";
+import { SavedListingGrid } from "../../components/saved-request-clients";
 import { PublicShell } from "../../components/public-shell";
 import { SearchBox } from "../../components/search-box";
 import { getCategories, getSearch } from "../../lib/api";
@@ -114,11 +114,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Searc
               </p>
             </div>
             {results.items.length > 0 ? (
-              <div className="listing-grid results-grid">
-                {results.items.map((listing) => (
-                  <ListingCard listing={listing} locale={locale} key={listing.id} />
-                ))}
-              </div>
+              <SavedListingGrid listings={results.items} locale={locale} />
             ) : (
               <div className="zero-state">
                 <div className="zero-icon" aria-hidden="true">
@@ -138,10 +134,11 @@ export default async function SearchPage({ searchParams }: { searchParams: Searc
                     {t.chooseAnotherLocation}
                   </Link>
                 </div>
-                <Link className="requirement-link" href={buildUrl("/post", { lang: locale })}>
-                  {locale === "bn"
-                    ? "চাহিদা পোস্ট করার ফিচার পরে আসবে"
-                    : "Post requirement is planned for a later slice"}
+                <Link
+                  className="requirement-link"
+                  href={buildUrl("/account/requirements/new", { lang: locale })}
+                >
+                  {locale === "bn" ? "আপনার চাহিদা পোস্ট করুন" : "Post your requirement"}
                 </Link>
               </div>
             )}
