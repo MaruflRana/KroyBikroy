@@ -328,6 +328,21 @@ export function AccountClient({ locale }: { locale: Locale }) {
             </div>
           </dl>
           <div className="action-row">
+            <Link className="secondary-action" href={`/account/saved?lang=${locale}`}>
+              {locale === "bn" ? "সংরক্ষিত" : "Saved"}
+            </Link>
+            <Link className="secondary-action" href={`/account/requests?lang=${locale}`}>
+              {locale === "bn" ? "অনুরোধ" : "Requests"}
+            </Link>
+            <Link className="secondary-action" href={`/account/messages?lang=${locale}`}>
+              {locale === "bn" ? "বার্তা" : "Messages"}
+            </Link>
+            <Link className="secondary-action" href={`/account/requirements?lang=${locale}`}>
+              {locale === "bn" ? "চাহিদা" : "Requirements"}
+            </Link>
+            <Link className="secondary-action" href={`/account/notifications?lang=${locale}`}>
+              {locale === "bn" ? "নোটিফিকেশন" : "Notifications"}
+            </Link>
             <Link className="secondary-action" href={`/account/security?lang=${locale}`}>
               {t.security}
             </Link>

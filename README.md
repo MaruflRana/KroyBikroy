@@ -1,6 +1,6 @@
 # KroyBikroy
 
-KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. It now includes the approved public marketplace foundation, Slice 2 account access and guided listing drafts, and Slice 3 controlled publication: explicit review cases, governed revision/rejection reasons, authorised reviewer assignment, immutable decisions, and asynchronous public-safe projection.
+KroyBikroy is a bilingual, responsive marketplace foundation for Bangladesh. It includes the approved public marketplace, account access and guided listing drafts, controlled review/publication, and Slice 4 private marketplace interactions: saved listings, contextual requests, participant-only messaging, requirement posts, seller leads, and outbox-driven in-app notifications.
 
 All included marketplace records are synthetic and visibly labelled **“Demonstration data.”** This slice does not claim that users, sellers, products, properties, or documents are verified.
 
@@ -86,7 +86,7 @@ pnpm exec playwright install chromium
 | `/search`                       | PUB-004 results, category/location filters, and sorting  |
 | `/search?q=...` with no match   | PUB-005 zero-result rescue                               |
 | `/listing/[slug]`               | PUB-006 public-safe category-specific detail             |
-| `/messages`                     | Honest later-slice boundary page                         |
+| `/messages`                     | Redirect to the authenticated conversation inbox         |
 | `/sign-in`, `/verify-phone`     | Phone access and OTP verification                        |
 | `/onboarding`                   | Individual, seller, or professional onboarding           |
 | `/account`, `/account/security` | Account summary and revocable sessions                   |
@@ -98,6 +98,13 @@ pnpm exec playwright install chromium
 | `/ops`                          | Distinct internal operations entry                       |
 | `/ops/listing-reviews`          | Role-protected review queue and filters                  |
 | `/ops/listing-reviews/[caseId]` | Exact submitted snapshot and governed review decision    |
+| `/account/saved`                | Actor-owned saved listings and unavailable tombstones    |
+| `/account/requests/[id]`        | Buyer request state, history, and permitted actions      |
+| `/account/messages/[id]`        | Participant-only, plain-text conversation                |
+| `/account/requirements/[id]`    | Private requirement lifecycle                            |
+| `/account/notifications`        | Actor-owned in-app notification inbox                    |
+| `/seller/leads/[id]`            | Authorised seller request context and response           |
+| `/seller/requirements`          | Minimal matching-seller requirement feed                 |
 
 Use `?lang=bn` for Bangla interface content. Selected canonical locations are carried as `location` and a public label, while the API applies descendant-aware filtering through the search projection.
 
@@ -112,7 +119,7 @@ All public JSON endpoints are under `/api/v1`:
 - `GET /search?q=...&category=...&location=...&sort=...`
 - `GET /listings/:slug`
 
-Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures log only the safe exception class; exception messages and request secrets are neither logged nor returned to clients.
+Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures return only that public envelope; the server records the exception name, safe stack frames, and request ID while deliberately omitting the exception message, so operators retain diagnostics without logging user content or returning internals to clients.
 
 ## Demonstration coverage
 
@@ -201,6 +208,52 @@ They authenticate through the same local acceptance OTP configured in the curren
 
 Governed reason definitions are versioned and seeded additively. The operations UI derives the English and Bangla seller notice from the selected reason. Reviewer free text is restricted to an internal note and is never returned to sellers or public routes. Approval records only completion of the publication checklist; it does not add a verification or trust badge.
 
+## Slice 4 interaction contract
+
+Authenticated interaction endpoints remain under `/api/v1`:
+
+- saved listings: `GET /saved-listings`, `GET /saved-listings/status`, `PUT /saved-listings/:listingId`, and `DELETE /saved-listings/:listingId`;
+- requests and leads: `POST/GET /interaction-requests`, request detail/respond/cancel, and seller lead list/detail/respond;
+- conversations: conversation list/detail, paginated messages, message append, and mark-read;
+- requirements: create/list/detail/edit/delete-draft, activate/pause/close, and seller matching;
+- notifications: paginated list, read one, and read all.
+
+Authenticated mutations require the configured `Origin` and session-bound CSRF token. Request creation, request transitions, message append, requirement creation, and requirement lifecycle transitions additionally require an actor-scoped `Idempotency-Key`. Material request and requirement writes use `expectedVersion`; stale writes return `409` with the current version. Conversation, message, seller-lead, matching-requirement, and notification feeds use signed opaque keyset cursors.
+
+Request state is `REQUESTED -> PROPOSED -> ACCEPTED | DECLINED | CANCELLED | EXPIRED`, with direct `REQUESTED -> ACCEPTED | DECLINED | CANCELLED | EXPIRED` also permitted. Only the authorised seller can propose, accept, or decline; only the requester can cancel. Terminal conversations stay readable and reject new messages. Request expiry is represented but no automatic request-expiry policy is configured in this slice.
+
+Requirement state is `DRAFT -> ACTIVE -> PAUSED -> ACTIVE -> CLOSED`, with `ACTIVE -> EXPIRED`. Visibility defaults to `PRIVATE`; only `ACTIVE`, unexpired, explicitly `MATCHING_SELLERS` requirements can reach the minimal seller feed, and only when the seller currently controls matching public-ready inventory. There is no public requirement route and no seller-to-requirement-owner direct-message action.
+
+Notifications use the transactional outbox and a provider-neutral intent boundary, but only `IN_APP` is active. There is no SMS, email, push, or fabricated external-provider delivery. The worker delivers request, response, message, and requirement-expired notifications idempotently; a separate approaching-expiry reminder schedule is not configured. Message bodies and private notes never enter audit/outbox/notification metadata.
+
+The eight seeded public listings remain unchanged. Separate private `SeededListingSellerContext` rows provide interaction ownership without rewriting their established `SEEDED` listing ownership or public projections. The deterministic fixture also adds saved, individual/organisation request, conversation/message/read-state, private/shared requirement, policy, and notification records. Acceptance OTP values remain environment-only and are never seeded.
+
+Run the current migration and repeatable seed from PowerShell:
+
+```powershell
+pnpm install --frozen-lockfile
+docker compose config --quiet
+docker compose up -d
+pnpm db:generate
+pnpm db:migrate
+pnpm db:seed
+pnpm db:seed:verify
+```
+
+Run the isolated pre-Slice 4 upgrade proof with this exact command. The script creates a uniquely named local PostgreSQL database, applies only the eight base migrations, inserts representative account/organisation/publication/review/revision data, applies Slice 4, runs the seed twice, validates preservation and the eight seeded bindings, then removes the temporary database in `finally`:
+
+```powershell
+& .\scripts\verify-slice4-upgrade.ps1
+```
+
+Run browser acceptance in a local shell after configuring the acceptance-only OTP environment shown above:
+
+```powershell
+pnpm test:e2e
+```
+
+Slice 4 intentionally excludes attachments, media/evidence, verification or trust badges, moderation, payments, job applications, rental handover/return, property confirmation outcomes, public requirements, seller outreach from a requirement, external notification providers, and automatic request expiry.
+
 ## Database lifecycle
 
 All merged migrations remain unchanged. Apply the additive Slice 2 and Slice 3 migrations and upsert deterministic synthetic data with:
@@ -281,6 +334,8 @@ Run cleanup commands from the repository root and only after confirming that the
 - The approval transaction emits `listing.published.v1`; the worker creates the public-safe search projection from the exact reviewed submission snapshot and binding. Public search and detail remain unavailable until that exact current projection succeeds.
 - Every non-public state is excluded from public search. A stale projection is removed when the authoritative state or active public references are no longer eligible.
 
-## Intentional Slice 3 exclusions
+## Historical Slice 3 exclusions
 
-Media upload, evidence/document submission, verification, trust badges, messaging, invitations, billing, payments, appeals, policy-configuration screens, property-specific expansion, private exact addresses, exact coordinates, real contact information, seller editing after publication, and listing closure are not implemented. Preview and public display use the existing category demonstration illustration and state that media remains excluded.
+Messaging was an intentional Slice 3 exclusion and is now implemented by Slice 4 within the participant-only boundary documented above. The remaining exclusions still apply unless the Slice 4 contract explicitly says otherwise.
+
+Media upload, evidence/document submission, verification, trust badges, invitations, billing, payments, appeals, policy-configuration screens, property-specific expansion, private exact addresses, exact coordinates, real contact information, seller editing after publication, and listing closure are not implemented. Preview and public display use the existing category demonstration illustration and state that media remains excluded.

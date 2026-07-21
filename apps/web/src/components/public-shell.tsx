@@ -61,7 +61,7 @@ export function PublicShell({
             <Link href={languageHref} hrefLang={locale === "en" ? "bn" : "en"}>
               {locale === "en" ? "বাংলা" : "English"}
             </Link>
-            <Link href={buildUrl("/messages", common)}>{t.messages}</Link>
+            <Link href={buildUrl("/account/messages", common)}>{t.messages}</Link>
             <Link href={buildUrl("/account", common)}>{t.account}</Link>
           </div>
         </div>
@@ -107,7 +107,7 @@ export function PublicShell({
           <span aria-hidden="true">{icons.post}</span>
           {t.post}
         </Link>
-        <Link href={buildUrl("/messages", common)}>
+        <Link href={buildUrl("/account/messages", common)}>
           <span aria-hidden="true">{icons.messages}</span>
           {t.messages}
         </Link>

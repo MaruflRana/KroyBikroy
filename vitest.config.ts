@@ -27,6 +27,8 @@ export default defineConfig({
     environment: "node",
     // Database-backed API files share one migrated seed and may intentionally mutate governed references.
     fileParallelism: false,
+    // Nest/Prisma integration cases perform full OTP, submission, and review transactions on Windows.
+    testTimeout: 15_000,
     include: [
       "apps/**/*.test.ts",
       "apps/**/*.spec.ts",

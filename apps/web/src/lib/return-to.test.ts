@@ -6,6 +6,7 @@ describe("private authentication return paths", () => {
   it.each([
     "/post/abc?lang=bn",
     "/seller/listings/abc?lang=en",
+    "/seller/leads?lang=en",
     "/account/security?lang=en",
     "/ops/listing-reviews/case-1",
   ])("accepts an internal private path", (path) => {

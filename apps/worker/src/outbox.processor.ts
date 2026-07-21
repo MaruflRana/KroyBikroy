@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { buildPublicSearchProjection } from "./listing-publication.projection.js";
 import { resolvePublicationSnapshot } from "./publication-snapshot.resolver.js";
 import { WorkerDatabaseService } from "./worker-database.service.js";
+import { processInteractionOutboxEvent } from "./interaction-notification.processor.js";
 
 interface OutboxDatabase {
   $transaction<T>(operation: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T>;
@@ -233,7 +234,7 @@ export class OutboxProcessor implements OnModuleInit, OnModuleDestroy {
         },
         orderBy: { createdAt: "asc" },
         take: 20,
-        select: { id: true, attemptCount: true },
+        select: { id: true, attemptCount: true, eventType: true },
       });
       for (const event of events) {
         const claimTime = new Date();
@@ -257,7 +258,15 @@ export class OutboxProcessor implements OnModuleInit, OnModuleDestroy {
         if (claimed.count !== 1) continue;
         const claimedAttemptCount = event.attemptCount + 1;
         try {
-          await processListingOutboxEvent(this.database, event.id, claimedAttemptCount);
+          if (
+            !event.eventType ||
+            cleanupEventTypes.has(event.eventType) ||
+            event.eventType === "listing.published.v1"
+          ) {
+            await processListingOutboxEvent(this.database, event.id, claimedAttemptCount);
+          } else {
+            await processInteractionOutboxEvent(this.database, event.id, claimedAttemptCount);
+          }
         } catch (error) {
           const errorName = error instanceof Error ? error.name : "UnknownError";
           const delaySeconds = Math.min(300, 2 ** Math.min(event.attemptCount + 1, 8));

@@ -22,15 +22,17 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'pnpm --filter "./packages/**" build && pnpm --filter @kroybikroy/api dev',
+      command:
+        'pnpm --filter "./packages/**" build && pnpm --parallel --filter @kroybikroy/api --filter @kroybikroy/worker dev',
       url: "http://localhost:4000/api/v1/health",
       timeout: 120_000,
       reuseExistingServer: true,
     },
     {
-      command: "pnpm --filter @kroybikroy/web dev",
+      command: "pnpm --filter @kroybikroy/web build && pnpm --filter @kroybikroy/web start",
+      env: { ...process.env, NODE_ENV: "production" },
       url: "http://localhost:3000",
-      timeout: 120_000,
+      timeout: 300_000,
       reuseExistingServer: true,
     },
   ],

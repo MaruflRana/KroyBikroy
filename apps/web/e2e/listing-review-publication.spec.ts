@@ -1,11 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { execFile } from "node:child_process";
-import { createRequire } from "node:module";
-import { promisify } from "node:util";
 
 const acceptanceCode = process.env.ACCEPTANCE_OTP_CODE;
-const execFileAsync = promisify(execFile);
-const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 
 async function signIn(page: Page, phone: string, returnTo?: string) {
   await page.goto(`/sign-in?lang=en${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`);
@@ -220,17 +215,13 @@ test.describe("controlled listing publication", () => {
     await expect(reviewerPage.locator(".status-pill")).toHaveText("APPROVED");
 
     await page.goto(`/seller/listings/${listingId}?lang=en`);
-    await expect(
-      page.getByText("Approved — preparing public listing", { exact: true }),
-    ).toBeVisible();
-    await execFileAsync(process.execPath, [
-      tsxCli,
-      "--tsconfig",
-      "apps/worker/tsconfig.json",
-      "scripts/process-listing-publication.ts",
-      listingId,
-    ]);
-    await expect(page.getByText("Published", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".status-pill")).toHaveText(
+      /^(?:Approved — preparing public listing|Published)$/u,
+    );
+    await expect(async () => {
+      await page.reload();
+      expect(await page.locator(".status-pill").textContent()).toBe("Published");
+    }).toPass({ intervals: [500, 1_000, 2_000], timeout: 30_000 });
     await page.goto(`/post/${listingId}?lang=en`);
     await page.waitForURL(new RegExp(`/seller/listings/${listingId}\\?lang=en$`));
     await expect(page.locator(".status-pill")).toHaveText("Published");
@@ -257,6 +248,7 @@ test.describe("controlled listing publication", () => {
       .fill("Restricted synthetic rejection context.");
     await reviewerPage.getByLabel(/I confirm this decision/).check();
     await reviewerPage.getByRole("button", { name: "Record immutable decision" }).click();
+    await expect(reviewerPage.locator(".status-pill")).toHaveText("REJECTED");
     await page.goto(`/seller/listings/${rejectedId}?lang=en`);
     await expect(
       page.getByRole("heading", {

@@ -6,6 +6,11 @@ import {
   operationalRoleAssignmentSeeds,
   reviewReasonSeeds,
 } from "./review-seed-data.js";
+import {
+  interactionAccountSeeds,
+  interactionPolicySeeds,
+  seededListingOwnerAssignments,
+} from "./interaction-seed-data.js";
 
 function collectObjectKeys(value: unknown): string[] {
   if (Array.isArray(value)) {
@@ -107,6 +112,43 @@ describe("deterministic demonstration seed manifest", () => {
     for (const fixture of operationalAccountSeeds) {
       expect(fixture.displayName).toMatch(/Demonstration/iu);
       expect(fixture.syntheticPhoneE164).toMatch(/^\+8801[3-9]\d{8}$/u);
+      expect(collectObjectKeys(fixture)).not.toEqual(
+        expect.arrayContaining(["otp", "code", "password", "secret", "session", "token"]),
+      );
+    }
+  });
+
+  it("defines the exact category-version interaction policy matrix", () => {
+    expect(
+      Object.fromEntries(
+        interactionPolicySeeds
+          .filter(({ categoryVersionId }) => categoryVersionId.endsWith("-governed-v2"))
+          .map(({ categoryId, allowedRequestTypes }) => [categoryId, allowedRequestTypes]),
+      ),
+    ).toEqual({
+      "cat-property-rent": ["CONTACT", "VISIT"],
+      "cat-property-sale": ["CONTACT", "VISIT"],
+      "cat-land-plot": ["CONTACT", "VISIT"],
+      "cat-mobile-electronics": ["CONTACT", "INSPECTION"],
+      "cat-vehicle": ["CONTACT", "INSPECTION"],
+      "cat-service": ["CONTACT"],
+      "cat-job": ["CONTACT"],
+      "cat-rental-item": ["CONTACT", "RENTAL"],
+    });
+    expect(new Set(interactionPolicySeeds.map(({ id }) => id)).size).toBe(
+      interactionPolicySeeds.length,
+    );
+  });
+
+  it("defines synthetic interaction accounts and complete seeded seller ownership", () => {
+    expect(interactionAccountSeeds.map(({ id }) => id)).toEqual([
+      "demo-account-individual",
+      "demo-account-seller",
+      "demo-account-professional",
+    ]);
+    expect(seededListingOwnerAssignments).toHaveLength(8);
+    expect(new Set(seededListingOwnerAssignments.map(({ listingId }) => listingId)).size).toBe(8);
+    for (const fixture of [...interactionAccountSeeds, ...seededListingOwnerAssignments]) {
       expect(collectObjectKeys(fixture)).not.toEqual(
         expect.arrayContaining(["otp", "code", "password", "secret", "session", "token"]),
       );

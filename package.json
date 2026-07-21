@@ -25,6 +25,7 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "prisma db seed",
     "db:seed:verify": "tsx scripts/verify-seed-preserves-data.ts",
+    "db:upgrade:verify": "tsx scripts/verify-slice4-upgrade.ts",
     "db:reset": "prisma migrate reset --force"
   },
   "devDependencies": {

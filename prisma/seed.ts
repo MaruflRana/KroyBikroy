@@ -4,6 +4,11 @@ import { Prisma, PrismaClient } from "@prisma/client";
 
 import { categorySeeds, EFFECTIVE_AT, listingSeeds, locationSeeds } from "./seed-data.js";
 import {
+  interactionAccountSeeds,
+  interactionPolicySeeds,
+  seededOwnerFor,
+} from "./interaction-seed-data.js";
+import {
   operationalAccountSeeds,
   operationalRoleAssignmentSeeds,
   reviewReasonSeeds,
@@ -314,40 +319,50 @@ async function seedListings(): Promise<void> {
   }
 }
 
+async function seedSeededListingSellerContexts(): Promise<void> {
+  for (const listing of listingSeeds) {
+    const owner = seededOwnerFor(listing.id);
+    if (!owner) throw new Error(`Seed listing ${listing.id} has no seller compatibility context.`);
+    await prisma.seededListingSellerContext.upsert({
+      where: { listingId: listing.id },
+      create: {
+        listingId: listing.id,
+        sellerUserId: owner.ownerUserId,
+        sellerOrganizationId: owner.ownerOrganizationId,
+        managedByUserId: owner.createdByUserId,
+      },
+      update: {},
+    });
+  }
+}
+
 async function seedAcceptanceAccounts(): Promise<void> {
-  const accounts = [
-    {
-      id: "demo-account-individual",
-      displayName: "Demonstration individual",
-      preferredLocale: "EN",
-      accountPath: "INDIVIDUAL",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-    {
-      id: "demo-account-seller",
-      displayName: "Demonstration seller",
-      preferredLocale: "EN",
-      accountPath: "INDIVIDUAL_SELLER",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-    {
-      id: "demo-account-professional",
-      displayName: "Demonstration professional member",
-      preferredLocale: "BN",
-      accountPath: "PROFESSIONAL",
-      onboardingCompletedAt: EFFECTIVE_AT,
-    },
-  ] as const;
-  for (const account of accounts) {
+  for (const account of interactionAccountSeeds) {
     await prisma.userAccount.upsert({
       where: { id: account.id },
-      create: account,
+      create: {
+        id: account.id,
+        displayName: account.displayName,
+        preferredLocale: account.preferredLocale,
+        accountPath: account.accountPath,
+        onboardingCompletedAt: account.onboardingCompletedAt,
+      },
       update: {
         displayName: account.displayName,
         preferredLocale: account.preferredLocale,
         accountPath: account.accountPath,
         onboardingCompletedAt: account.onboardingCompletedAt,
       },
+    });
+    await prisma.phoneIdentity.upsert({
+      where: { id: account.phoneIdentityId },
+      create: {
+        id: account.phoneIdentityId,
+        userId: account.id,
+        phoneE164: account.syntheticPhoneE164,
+        verifiedAt: EFFECTIVE_AT,
+      },
+      update: {},
     });
   }
   await prisma.organization.upsert({
@@ -378,6 +393,341 @@ async function seedAcceptanceAccounts(): Promise<void> {
   await prisma.userAccount.update({
     where: { id: "demo-account-professional" },
     data: { selectedOrganizationId: "demo-organization-market" },
+  });
+}
+
+async function seedInteractionPolicies(): Promise<void> {
+  for (const policy of interactionPolicySeeds) {
+    await prisma.categoryInteractionPolicy.upsert({
+      where: { id: policy.id },
+      create: {
+        id: policy.id,
+        categoryVersionId: policy.categoryVersionId,
+        policyVersion: policy.policyVersion,
+        allowedRequestTypes: policy.allowedRequestTypes,
+        requestedTimeTypes: policy.requestedTimeTypes,
+        active: policy.active,
+        effectiveAt: policy.effectiveAt,
+      },
+      update: {},
+    });
+  }
+}
+
+async function seedInteractionFixtures(): Promise<void> {
+  const fixtureTime = new Date("2026-07-20T12:00:00.000Z");
+  const acceptedTime = new Date("2026-07-20T12:15:00.000Z");
+  const replyTime = new Date("2026-07-20T12:20:00.000Z");
+  const expiry = new Date("2026-09-30T18:00:00.000Z");
+
+  const interactionListing = async (listingId: string) => {
+    const document = await prisma.listingSearchDocument.findUnique({
+      where: { listingId },
+      include: { listing: true },
+    });
+    if (!document) throw new Error(`Missing public interaction fixture ${listingId}.`);
+    const seller = seededOwnerFor(listingId);
+    if (!seller) throw new Error(`Missing seller context for ${listingId}.`);
+    return { document, seller };
+  };
+
+  await prisma.savedListing.upsert({
+    where: {
+      userId_listingId: {
+        userId: "demo-account-individual",
+        listingId: "lst-demo-mobile-mirpur",
+      },
+    },
+    create: {
+      id: "demo-saved-listing-mobile",
+      userId: "demo-account-individual",
+      listingId: "lst-demo-mobile-mirpur",
+      createdAt: fixtureTime,
+    },
+    update: {},
+  });
+
+  const seedRequest = async ({
+    id,
+    listingId,
+    requestType,
+    state,
+    conversationId,
+  }: {
+    id: string;
+    listingId: string;
+    requestType: "CONTACT" | "VISIT";
+    state: "REQUESTED" | "ACCEPTED";
+    conversationId: string;
+  }) => {
+    const { document, seller } = await interactionListing(listingId);
+    const context: Prisma.InputJsonValue = {
+      listingId: document.listingId,
+      slug: document.slug,
+      titleEn: document.titleEn,
+      titleBn: document.titleBn,
+      imagePath: document.imagePath,
+      categoryId: document.categoryId,
+      categoryVersionId: document.categoryVersionId,
+      publicLocationId: document.publicLocationId,
+      publicLocationEn: document.publicLocationEn,
+      publicLocationBn: document.publicLocationBn,
+      priceAmountMinor: document.priceAmountMinor.toString(),
+      currency: document.currency,
+      pricePeriod: document.pricePeriod,
+      testDataLabel: "Demonstration data",
+    };
+    await prisma.interactionRequest.upsert({
+      where: { id },
+      create: {
+        id,
+        requesterUserId: "demo-account-individual",
+        sellerUserId: seller.ownerUserId,
+        sellerOrganizationId: seller.ownerOrganizationId,
+        listingId,
+        listingOrigin: document.listing.origin,
+        listingVersion: document.listingVersion,
+        approvedSubmissionVersionId: document.approvedSubmissionVersionId,
+        publicationDecisionId: document.publicationDecisionId,
+        publicationVersionId: document.publicationVersionId,
+        publicProjectionVersion: null,
+        categoryId: document.categoryId,
+        categoryVersionId: document.categoryVersionId,
+        publicLocationId: document.publicLocationId,
+        listingContext: context,
+        requestType,
+        note: "Demonstration request with privacy-safe context only.",
+        state,
+        version: state === "ACCEPTED" ? 2 : 1,
+        createdAt: fixtureTime,
+        updatedAt: state === "ACCEPTED" ? acceptedTime : fixtureTime,
+      },
+      update: {},
+    });
+    await prisma.conversation.upsert({
+      where: { requestId: id },
+      create: {
+        id: conversationId,
+        requestId: id,
+        lastActivityAt: state === "ACCEPTED" ? replyTime : fixtureTime,
+      },
+      update: {},
+    });
+    await prisma.conversationParty.upsert({
+      where: { id: `${conversationId}-requester` },
+      create: {
+        id: `${conversationId}-requester`,
+        conversationId,
+        partyType: "REQUESTER",
+        userId: "demo-account-individual",
+      },
+      update: {},
+    });
+    await prisma.conversationParty.upsert({
+      where: { id: `${conversationId}-seller` },
+      create: {
+        id: `${conversationId}-seller`,
+        conversationId,
+        partyType: "SELLER",
+        userId: seller.ownerUserId,
+        organizationId: seller.ownerOrganizationId,
+      },
+      update: {},
+    });
+    await prisma.interactionRequestTransition.upsert({
+      where: { id: `${id}-transition-1` },
+      create: {
+        id: `${id}-transition-1`,
+        requestId: id,
+        transitionSequence: 1,
+        actorUserId: "demo-account-individual",
+        actorSide: "REQUESTER",
+        previousState: null,
+        nextState: "REQUESTED",
+        safeMetadata: { requestType },
+        occurredAt: fixtureTime,
+      },
+      update: {},
+    });
+    if (state === "ACCEPTED") {
+      await prisma.interactionRequestTransition.upsert({
+        where: { id: `${id}-transition-2` },
+        create: {
+          id: `${id}-transition-2`,
+          requestId: id,
+          transitionSequence: 2,
+          actorUserId: seller.createdByUserId,
+          actorOrganizationId: seller.ownerOrganizationId,
+          actorSide: "SELLER",
+          previousState: "REQUESTED",
+          nextState: "ACCEPTED",
+          safeMetadata: { fixture: true },
+          occurredAt: acceptedTime,
+        },
+        update: {},
+      });
+    }
+  };
+
+  await seedRequest({
+    id: "demo-interaction-request-individual",
+    listingId: "lst-demo-property-rent-uttara",
+    requestType: "VISIT",
+    state: "ACCEPTED",
+    conversationId: "demo-conversation-individual",
+  });
+  await seedRequest({
+    id: "demo-interaction-request-organization",
+    listingId: "lst-demo-property-sale-gulshan",
+    requestType: "CONTACT",
+    state: "REQUESTED",
+    conversationId: "demo-conversation-organization",
+  });
+
+  await prisma.conversationMessage.upsert({
+    where: { id: "demo-message-requester" },
+    create: {
+      id: "demo-message-requester",
+      conversationId: "demo-conversation-individual",
+      requestId: "demo-interaction-request-individual",
+      listingId: "lst-demo-property-rent-uttara",
+      senderPartyId: "demo-conversation-individual-requester",
+      senderUserId: "demo-account-individual",
+      sequence: 1,
+      body: "Is the demonstration apartment available for a synthetic visit?",
+      createdAt: acceptedTime,
+    },
+    update: {},
+  });
+  await prisma.conversationMessage.upsert({
+    where: { id: "demo-message-seller" },
+    create: {
+      id: "demo-message-seller",
+      conversationId: "demo-conversation-individual",
+      requestId: "demo-interaction-request-individual",
+      listingId: "lst-demo-property-rent-uttara",
+      senderPartyId: "demo-conversation-individual-seller",
+      senderUserId: "demo-account-seller",
+      sequence: 2,
+      body: "Yes. This is a synthetic in-app reply for demonstration only.",
+      createdAt: replyTime,
+    },
+    update: {},
+  });
+  await prisma.conversation.update({
+    where: { id: "demo-conversation-individual" },
+    data: { nextMessageSequence: 2, lastActivityAt: replyTime },
+  });
+  await prisma.conversationReadState.upsert({
+    where: {
+      conversationId_userId: {
+        conversationId: "demo-conversation-individual",
+        userId: "demo-account-seller",
+      },
+    },
+    create: {
+      id: "demo-read-state-seller",
+      conversationId: "demo-conversation-individual",
+      userId: "demo-account-seller",
+      lastReadSequence: 1,
+      readAt: acceptedTime,
+    },
+    update: {},
+  });
+
+  const requirementDocument = await prisma.listingSearchDocument.findUnique({
+    where: { listingId: "lst-demo-property-rent-uttara" },
+  });
+  if (!requirementDocument) throw new Error("Missing requirement fixture context.");
+  for (const requirement of [
+    {
+      id: "demo-requirement-private",
+      visibility: "PRIVATE" as const,
+      descriptionEn: "Private synthetic family-home requirement",
+      descriptionBn: "ব্যক্তিগত কৃত্রিম পারিবারিক বাসার চাহিদা",
+    },
+    {
+      id: "demo-requirement-matching",
+      visibility: "MATCHING_SELLERS" as const,
+      descriptionEn: "Shared synthetic Uttara rental requirement",
+      descriptionBn: "শেয়ার করা কৃত্রিম উত্তরা ভাড়ার চাহিদা",
+    },
+  ]) {
+    await prisma.requirementPost.upsert({
+      where: { id: requirement.id },
+      create: {
+        ...requirement,
+        ownerUserId: "demo-account-individual",
+        categoryId: requirementDocument.categoryId,
+        categoryVersionId: requirementDocument.categoryVersionId,
+        locationId: requirementDocument.publicLocationId,
+        includeDescendantLocations: true,
+        budgetMinimumMinor: 1_000_000,
+        budgetMaximumMinor: 10_000_000,
+        currency: "BDT",
+        pricePeriod: requirementDocument.pricePeriod,
+        expiresAt: expiry,
+        state: "ACTIVE",
+        version: 2,
+        createdAt: fixtureTime,
+        updatedAt: acceptedTime,
+      },
+      update: {},
+    });
+  }
+
+  await prisma.notificationIntent.upsert({
+    where: {
+      sourceEventId_userId_channel: {
+        sourceEventId: "demo-notification-source-request",
+        userId: "demo-account-seller",
+        channel: "IN_APP",
+      },
+    },
+    create: {
+      id: "demo-notification-intent-request",
+      sourceEventId: "demo-notification-source-request",
+      userId: "demo-account-seller",
+      channel: "IN_APP",
+      state: "DELIVERED",
+      metadata: { requestId: "demo-interaction-request-individual" },
+      createdAt: fixtureTime,
+    },
+    update: {},
+  });
+  await prisma.notificationInboxItem.upsert({
+    where: { intentId: "demo-notification-intent-request" },
+    create: {
+      id: "demo-notification-inbox-request",
+      intentId: "demo-notification-intent-request",
+      sourceEventId: "demo-notification-source-request",
+      userId: "demo-account-seller",
+      eventType: "interaction.request.created.v1",
+      titleEn: "New demonstration request",
+      titleBn: "নতুন ডেমোনস্ট্রেশন অনুরোধ",
+      bodyEn: "A synthetic buyer sent a demonstration request.",
+      bodyBn: "একজন কৃত্রিম ক্রেতা ডেমোনস্ট্রেশন অনুরোধ পাঠিয়েছেন।",
+      metadata: { requestId: "demo-interaction-request-individual" },
+      createdAt: fixtureTime,
+    },
+    update: {},
+  });
+  await prisma.notificationDeliveryAttempt.upsert({
+    where: {
+      intentId_attemptNumber: {
+        intentId: "demo-notification-intent-request",
+        attemptNumber: 1,
+      },
+    },
+    create: {
+      id: "demo-notification-attempt-request",
+      intentId: "demo-notification-intent-request",
+      attemptNumber: 1,
+      channel: "IN_APP",
+      state: "SUCCEEDED",
+      attemptedAt: fixtureTime,
+    },
+    update: {},
   });
 }
 
@@ -430,12 +780,21 @@ async function main(): Promise<void> {
   assertSafeSeedEnvironment();
   await seedCategories();
   await seedLocations();
-  await seedListings();
   await seedAcceptanceAccounts();
+  await seedListings();
   await seedListingReviewConfiguration();
+  if (process.env.SEED_LEGACY_ONLY === "true") {
+    console.log(
+      `Seeded the pre-Slice 4 fixture: ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, ${reviewReasonSeeds.length} review reasons, and 5 synthetic accounts - Demonstration data.`,
+    );
+    return;
+  }
+  await seedSeededListingSellerContexts();
+  await seedInteractionPolicies();
+  await seedInteractionFixtures();
 
   console.log(
-    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, ${reviewReasonSeeds.length} review reasons, and 5 synthetic accounts - Demonstration data.`,
+    `Seeded ${categorySeeds.length} categories, ${locationSeeds.length} locations, ${listingSeeds.length} listings, interaction fixtures, ${reviewReasonSeeds.length} review reasons, and 5 synthetic accounts - Demonstration data.`,
   );
 }
 

@@ -40,6 +40,13 @@ describe("Prisma marketplace schema", () => {
     "20260720183000_slice_3_1_publication_bindings",
     "migration.sql",
   );
+  const interactionsMigrationPath = join(
+    process.cwd(),
+    "prisma",
+    "migrations",
+    "20260721030000_marketplace_interactions",
+    "migration.sql",
+  );
 
   it("uses typed common listing fields and governed JSON attributes", () => {
     const schema = readFileSync(schemaPath, "utf8");
@@ -210,6 +217,56 @@ describe("Prisma marketplace schema", () => {
     );
     expect(reviewCase).toContain("@@index([status, createdAt, id])");
     expect(reviewCase).toContain("@@index([createdAt, id])");
+    expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
+  });
+
+  it("models scoped marketplace interactions and immutable private history", () => {
+    const schema = readFileSync(schemaPath, "utf8");
+    const saved = schema.match(/model SavedListing \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const request = schema.match(/model InteractionRequest \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const transition = schema.match(/model InteractionRequestTransition \{(?<body>[\s\S]*?)\n\}/u)
+      ?.groups?.body;
+    const conversation = schema.match(/model Conversation \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const party = schema.match(/model ConversationParty \{(?<body>[\s\S]*?)\n\}/u)?.groups?.body;
+    const message = schema.match(/model ConversationMessage \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+    const requirement = schema.match(/model RequirementPost \{(?<body>[\s\S]*?)\n\}/u)?.groups
+      ?.body;
+    const notification = schema.match(/model NotificationInboxItem \{(?<body>[\s\S]*?)\n\}/u)
+      ?.groups?.body;
+
+    expect(saved).toContain("@@unique([userId, listingId])");
+    expect(schema).toContain("model CategoryInteractionPolicy {");
+    expect(request).toContain("sellerUserId");
+    expect(request).toContain("sellerOrganizationId");
+    expect(request).toContain("approvedSubmissionVersionId");
+    expect(request).toContain("publicationDecisionId");
+    expect(request).toContain("publicationVersionId");
+    expect(request).toContain("listingContext");
+    expect(transition).toContain("previousState");
+    expect(transition).toContain("nextState");
+    expect(conversation).toMatch(/requestId\s+String\s+@unique/u);
+    expect(party).toContain("partyType");
+    expect(message).toContain("@@unique([conversationId, sequence])");
+    expect(requirement).toContain("includeDescendantLocations");
+    expect(requirement).toMatch(/visibility\s+RequirementVisibility\s+@default\(PRIVATE\)/u);
+    expect(notification).toContain("@@unique([userId, sourceEventId])");
+  });
+
+  it("adds interaction constraints and seeded-owner backfill without destructive SQL", () => {
+    const migration = readFileSync(interactionsMigrationPath, "utf8");
+
+    expect(migration).toMatch(/CREATE TABLE "SavedListing"/u);
+    expect(migration).toMatch(/CREATE TABLE "InteractionRequest"/u);
+    expect(migration).toMatch(/CREATE TABLE "ConversationMessage"/u);
+    expect(migration).toMatch(/CREATE TABLE "RequirementPost"/u);
+    expect(migration).toMatch(/CREATE TABLE "NotificationInboxItem"/u);
+    expect(migration).toMatch(/InteractionRequest_seller_owner_check/u);
+    expect(migration).toMatch(/InteractionRequest_publication_source_check/u);
+    expect(migration).toMatch(/ConversationParty_owner_check/u);
+    expect(migration).toMatch(/RequirementPost_budget_check/u);
+    expect(migration).toMatch(/ListingReviewDecision.*ON DELETE RESTRICT/su);
+    expect(migration).toMatch(/lst-demo-property-rent-uttara/u);
     expect(migration).not.toMatch(/DROP\s+(TABLE|COLUMN|INDEX)/iu);
   });
 });

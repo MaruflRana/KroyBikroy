@@ -63,7 +63,10 @@ test.describe("responsive public navigation", () => {
     for (const label of ["Home", "Search", "Post", "Messages", "Account"]) {
       await expect(navigation.getByRole("link", { name: label, exact: true })).toBeVisible();
     }
-    await navigation.getByRole("link", { name: "Messages", exact: true }).click();
-    await expect(page.getByText("Not available in this implementation slice")).toBeVisible();
+    await Promise.all([
+      page.waitForURL(/\/sign-in\?.*returnTo=%2Faccount%2Fmessages/u),
+      navigation.getByRole("link", { name: "Messages", exact: true }).click(),
+    ]);
+    await expect(page.getByRole("heading", { name: "Sign in with your phone" })).toBeVisible();
   });
 });

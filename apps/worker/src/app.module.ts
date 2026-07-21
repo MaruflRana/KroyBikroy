@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnvironment, redisConnectionFromUrl } from "@kroybikroy/config";
 
 import { SearchProjectionProcessor } from "./search-projection.processor.js";
+import { RequirementExpiryProcessor } from "./interaction-notification.processor.js";
 import { OutboxProcessor } from "./outbox.processor.js";
 import { WorkerDatabaseService } from "./worker-database.service.js";
 
@@ -29,6 +30,11 @@ loadEnvironment({ path: fileURLToPath(new URL("../../../.env", import.meta.url))
       },
     }),
   ],
-  providers: [WorkerDatabaseService, OutboxProcessor, SearchProjectionProcessor],
+  providers: [
+    WorkerDatabaseService,
+    OutboxProcessor,
+    SearchProjectionProcessor,
+    RequirementExpiryProcessor,
+  ],
 })
 export class WorkerModule {}

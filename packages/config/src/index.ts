@@ -13,6 +13,11 @@ const optionalHashSecret = z.preprocess(
   z.string().min(32, "AUTH_OTP_HASH_SECRET must contain at least 32 characters").optional(),
 );
 
+const optionalCursorSecret = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z.string().min(32, "INTERACTION_CURSOR_SECRET must contain at least 32 characters").optional(),
+);
+
 const environmentSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -32,6 +37,7 @@ const environmentSchema = z
     AUTH_OTP_MODE: z.enum(["disabled", "acceptance"]).default("disabled"),
     ACCEPTANCE_OTP_CODE: optionalAcceptanceCode,
     AUTH_OTP_HASH_SECRET: optionalHashSecret,
+    INTERACTION_CURSOR_SECRET: optionalCursorSecret,
   })
   .superRefine((value, context) => {
     if (value.AUTH_OTP_MODE !== "acceptance") return;
@@ -58,6 +64,15 @@ const environmentSchema = z
       });
     }
   })
+  .superRefine((value, context) => {
+    if (value.NODE_ENV === "production" && !value.INTERACTION_CURSOR_SECRET) {
+      context.addIssue({
+        code: "custom",
+        path: ["INTERACTION_CURSOR_SECRET"],
+        message: "INTERACTION_CURSOR_SECRET is required in production",
+      });
+    }
+  })
   .transform((value) => ({
     nodeEnv: value.NODE_ENV,
     webPort: value.WEB_PORT,
@@ -70,6 +85,8 @@ const environmentSchema = z
     otpMode: value.AUTH_OTP_MODE,
     acceptanceOtpCode: value.ACCEPTANCE_OTP_CODE ?? null,
     otpHashSecret: value.AUTH_OTP_HASH_SECRET ?? null,
+    interactionCursorSecret:
+      value.INTERACTION_CURSOR_SECRET ?? "development-kroybikroy-private-cursor-secret",
   }));
 
 export type AppEnvironment = z.output<typeof environmentSchema>;

@@ -1072,7 +1072,7 @@ describe("operations listing review API", () => {
     ).toBe(1);
   });
 
-  it("approves only the exact reviewed version and leaves projection work to the worker", async () => {
+  it("approves only the exact reviewed version and pins requests to its publication context", async () => {
     const review = await startReview(411, 412);
     const approved = await decide(review.reviewer.headers, review.reviewCase.id, {
       expectedCaseVersion: review.started.body.version,
@@ -1172,6 +1172,30 @@ describe("operations listing review API", () => {
       /reviewerId|reviewCaseId|ownerUserId|internalNote/iu,
     );
 
+    const buyer = await signIn(phoneFor(499));
+    const interaction = await request(app.getHttpServer())
+      .post("/api/v1/interaction-requests")
+      .set(buyer.headers)
+      .set("idempotency-key", randomUUID())
+      .send({ listingId: review.listingId, requestType: "CONTACT" })
+      .expect(201);
+    const pinnedRequest = await prisma.interactionRequest.findUniqueOrThrow({
+      where: { id: interaction.body.id as string },
+    });
+    expect(pinnedRequest).toMatchObject({
+      listingOrigin: "USER_CREATED",
+      listingVersion: listing.version,
+      approvedSubmissionVersionId: listing.approvedSubmissionVersionId,
+      publicationDecisionId: listing.publicationDecisionId,
+      publicationVersionId: listing.publicationVersionId,
+      publicProjectionVersion: listing.publicProjectionVersion,
+    });
+    expect(interaction.body.listing).toMatchObject({
+      titleEn: listing.titleEn,
+      categoryVersionId: listing.categoryVersionId,
+      publicLocationId: listing.publicLocationId,
+    });
+
     await prisma.listing.update({
       where: { id: review.listingId },
       data: {
@@ -1207,6 +1231,12 @@ describe("operations listing review API", () => {
     expect(JSON.stringify(detailAfterCurrentMutation.body)).not.toMatch(
       /MUTATED CURRENT|reviewer|internalNote|reason|audit|idempotency|outbox|session|phone|exact/iu,
     );
+    const interactionAfterCurrentMutation = await request(app.getHttpServer())
+      .get(`/api/v1/interaction-requests/${interaction.body.id}`)
+      .set("Cookie", buyer.headers.Cookie)
+      .expect(200);
+    expect(interactionAfterCurrentMutation.body.listing).toEqual(interaction.body.listing);
+    expect(JSON.stringify(interactionAfterCurrentMutation.body)).not.toMatch(/MUTATED CURRENT/iu);
 
     const search = await request(app.getHttpServer())
       .get("/api/v1/search")

@@ -612,8 +612,13 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       storeDraftRecovery();
       navigationEvent.intercept({
         handler: async () => {
-          if (await flushBeforeNavigation()) clearDraftRecovery();
-          else window.location.replace(editorUrl);
+          if (await flushBeforeNavigation()) {
+            clearDraftRecovery();
+            return;
+          }
+          const latestForm = formRef.current;
+          if (latestForm && (await persist(latestForm))) clearDraftRecovery();
+          window.location.replace(editorUrl);
         },
       });
     };
@@ -1066,6 +1071,12 @@ export function SellerOverviewClient({ locale }: { locale: Locale }) {
         </Link>
         <Link className="secondary-action" href={`/seller/listings?lang=${locale}`}>
           {t.myListings}
+        </Link>
+        <Link className="secondary-action" href={`/seller/leads?lang=${locale}`}>
+          {locale === "bn" ? "লিড" : "Leads"}
+        </Link>
+        <Link className="secondary-action" href={`/seller/requirements?lang=${locale}`}>
+          {locale === "bn" ? "মিল থাকা চাহিদা" : "Matching requirements"}
         </Link>
       </div>
     </section>
