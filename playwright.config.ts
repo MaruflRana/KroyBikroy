@@ -29,9 +29,10 @@ export default defineConfig({
       reuseExistingServer: true,
     },
     {
-      command: "pnpm --filter @kroybikroy/web dev",
+      command: "pnpm --filter @kroybikroy/web build && pnpm --filter @kroybikroy/web start",
+      env: { ...process.env, NODE_ENV: "production" },
       url: "http://localhost:3000",
-      timeout: 120_000,
+      timeout: 300_000,
       reuseExistingServer: true,
     },
   ],

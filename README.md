@@ -119,7 +119,7 @@ All public JSON endpoints are under `/api/v1`:
 - `GET /search?q=...&category=...&location=...&sort=...`
 - `GET /listings/:slug`
 
-Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures return only that public envelope; the server records the exception name, message, stack, and request ID through the redacting logger so operators retain diagnostics without returning internals or request secrets to clients.
+Errors use a stable envelope with a code, message key, request ID, field errors, and retryable flag. Unexpected failures return only that public envelope; the server records the exception name, safe stack frames, and request ID while deliberately omitting the exception message, so operators retain diagnostics without logging user content or returning internals to clients.
 
 ## Demonstration coverage
 
@@ -338,4 +338,4 @@ Run cleanup commands from the repository root and only after confirming that the
 
 Messaging was an intentional Slice 3 exclusion and is now implemented by Slice 4 within the participant-only boundary documented above. The remaining exclusions still apply unless the Slice 4 contract explicitly says otherwise.
 
-Media upload, evidence/document submission, verification, trust badges, messaging, invitations, billing, payments, appeals, policy-configuration screens, property-specific expansion, private exact addresses, exact coordinates, real contact information, seller editing after publication, and listing closure are not implemented. Preview and public display use the existing category demonstration illustration and state that media remains excluded.
+Media upload, evidence/document submission, verification, trust badges, invitations, billing, payments, appeals, policy-configuration screens, property-specific expansion, private exact addresses, exact coordinates, real contact information, seller editing after publication, and listing closure are not implemented. Preview and public display use the existing category demonstration illustration and state that media remains excluded.

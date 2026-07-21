@@ -24,6 +24,20 @@ function isPublicDefinition(value: unknown): value is PublicApiErrorDefinition {
   );
 }
 
+function safeRequestId(value: string | undefined): string {
+  return value && /^[A-Za-z0-9._:-]{1,128}$/u.test(value) ? value : randomUUID();
+}
+
+function safeStackFrames(error: Error): string | undefined {
+  const frames = (error.stack ?? "")
+    .split(/\r?\n/u)
+    .slice(1)
+    .filter((line) => /^\s*at\s/u.test(line))
+    .slice(0, 20)
+    .join("\n");
+  return frames || undefined;
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
@@ -32,11 +46,12 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const http = host.switchToHttp();
     const request = http.getRequest<Request>();
     const response = http.getResponse<Response>();
+    const requestId = safeRequestId(request.header("x-request-id"));
     const status =
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     if (status >= 500) {
       const error = exception instanceof Error ? exception : new Error("UnknownError");
-      this.logger.error(`${error.name}: ${error.message}`, error.stack);
+      this.logger.error(`Unexpected ${error.name}; requestId=${requestId}`, safeStackFrames(error));
     }
     const source = exception instanceof HttpException ? exception.getResponse() : null;
     const definition: PublicApiErrorDefinition = isPublicDefinition(source)
@@ -46,9 +61,6 @@ export class ApiExceptionFilter implements ExceptionFilter {
           messageKey: status === 404 ? "errors.route.notFound" : "errors.request.failed",
           retryable: status >= 500,
         };
-    const incomingRequestId = request.header("x-request-id");
-    const requestIdCandidate = incomingRequestId?.slice(0, 128);
-    const requestId = requestIdCandidate ?? randomUUID();
     const body: ApiErrorEnvelope = {
       error: {
         code: definition.code,

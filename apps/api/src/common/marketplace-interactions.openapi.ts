@@ -22,6 +22,22 @@ type Schema = ApiResponseSchemaHost["schema"];
 const text = { type: "string" } as const;
 const nullableText = { type: "string", nullable: true } as const;
 const dateTime = { type: "string", format: "date-time" } as const;
+const safeListingContextExample: Record<string, unknown> = {
+  listingId: "lst_demo_flat",
+  slug: "demo-flat-dhanmondi",
+  titleEn: "Demonstration apartment",
+  titleBn: "Demonstration apartment in Bangla",
+  imagePath: "/demo/listing.svg",
+  categoryId: "cat_property",
+  categoryVersionId: "catver_property_v1",
+  publicLocationId: "loc_dhanmondi",
+  publicLocationEn: "Dhanmondi",
+  publicLocationBn: "Dhanmondi in Bangla",
+  priceAmountMinor: "3500000",
+  currency: "BDT",
+  pricePeriod: "MONTHLY",
+  testDataLabel: "Demonstration data",
+};
 
 const listingContextSchema: Schema = {
   type: "object",
@@ -189,7 +205,7 @@ export const interactionRequestSchema: Schema = {
     proposedStartAt: null,
     proposedEndAt: null,
     requesterLabel: "Marketplace member",
-    listing: listingContextSchema.example,
+    listing: safeListingContextExample,
     transitions: [],
     permittedActions: ["CANCEL"],
     unreadMessageCount: 0,

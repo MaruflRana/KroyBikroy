@@ -406,7 +406,7 @@ export class RequirementsService {
       where: {
         id,
         ownerUserId: userId,
-        version: body.expectedVersion as number,
+        version: body.expectedVersion,
         state: { in: ["DRAFT", "PAUSED"] },
       },
       data: {

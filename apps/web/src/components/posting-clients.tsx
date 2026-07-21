@@ -612,8 +612,13 @@ export function DraftEditorClient({ locale, draftId }: { locale: Locale; draftId
       storeDraftRecovery();
       navigationEvent.intercept({
         handler: async () => {
-          if (await flushBeforeNavigation()) clearDraftRecovery();
-          else window.location.replace(editorUrl);
+          if (await flushBeforeNavigation()) {
+            clearDraftRecovery();
+            return;
+          }
+          const latestForm = formRef.current;
+          if (latestForm && (await persist(latestForm))) clearDraftRecovery();
+          window.location.replace(editorUrl);
         },
       });
     };

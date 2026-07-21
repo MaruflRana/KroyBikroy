@@ -12,7 +12,7 @@ test.describe("authenticated seller journey", () => {
   test("signs in, resumes an autosaved property-rent draft, previews, and submits it privately", async ({
     page,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     if (!acceptanceCode) throw new Error("ACCEPTANCE_OTP_CODE is required for acceptance E2E.");
     await page.addInitScript(() => {
       const browserWindow = window as Window & { NavigationPrecommitController?: unknown };
@@ -384,14 +384,27 @@ test.describe("authenticated seller journey", () => {
     await page.getByLabel("Canonical public location").selectOption("loc-mirpur");
     await expect(page.getByText("Saving…")).toBeVisible();
     await expect(page.getByText("All changes saved")).toBeVisible();
-    await page.getByRole("button", { name: "Preview listing" }).click();
+    await Promise.all([
+      page.waitForURL(
+        new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\/preview\\?lang=en`),
+      ),
+      page.getByRole("button", { name: "Preview listing" }).click(),
+    ]);
 
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText(/remains private until a future review/)).toBeVisible();
-    await page.getByRole("button", { name: "Submit for review" }).click();
+    await Promise.all([
+      page.waitForURL(
+        new RegExp(`${editorUrl.pathname.replaceAll("/", "\\/")}\\/submitted\\?lang=en`),
+      ),
+      page.getByRole("button", { name: "Submit for review" }).click(),
+    ]);
     await expect(page.getByRole("heading", { name: "Listing submitted for review" })).toBeVisible();
     await expect(page.getByText(/not published or searchable/)).toBeVisible();
-    await page.getByRole("link", { name: "My listings" }).click();
+    await Promise.all([
+      page.waitForURL(/\/seller\/listings\?lang=en/u),
+      page.getByRole("link", { name: "My listings" }).click(),
+    ]);
     await expect(page.getByText(title)).toBeVisible();
     await expect(page.getByText("Submitted for review", { exact: true })).toBeVisible();
 

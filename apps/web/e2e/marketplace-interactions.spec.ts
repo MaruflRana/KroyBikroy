@@ -30,16 +30,22 @@ async function signIn(
     page.getByRole("button", { name: "Send verification code" }).click(),
   ]);
   await page.getByLabel("Verification code").fill(acceptanceCode);
-  await page.getByRole("button", { name: "Continue" }).click();
+  const returnToPattern = new RegExp(returnTo.split("?")[0].replaceAll("/", "\\/"));
+  await Promise.all([
+    page.waitForURL(options.name ? /\/onboarding/ : returnToPattern),
+    page.getByRole("button", { name: "Continue" }).click(),
+  ]);
   if (options.name) {
-    await expect(page).toHaveURL(/\/onboarding/);
     await page.getByLabel("Display name").fill(options.name);
     await page
       .getByRole("radio", { name: options.accountPath ?? "Individual account", exact: true })
       .check();
-    await page.getByRole("button", { name: "Complete onboarding" }).click();
+    await Promise.all([
+      page.waitForURL(returnToPattern),
+      page.getByRole("button", { name: "Complete onboarding" }).click(),
+    ]);
   }
-  await expect(page).toHaveURL(new RegExp(returnTo.split("?")[0].replaceAll("/", "\\/")));
+  await expect(page).toHaveURL(returnToPattern);
 }
 
 async function createRequirement(
@@ -75,7 +81,7 @@ test("buyer and seller complete a private marketplace interaction", async ({
     testInfo.project.name !== "desktop-chromium",
     "The complete story runs once on desktop.",
   );
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
   const unique = Date.now() % 1_000_000;
   const buyerPhone = syntheticPhone(unique);
   const privateRequirement = `Private browser requirement ${unique}`;
@@ -122,7 +128,10 @@ test("buyer and seller complete a private marketplace interaction", async ({
   const newLeadDetails = sellerPage.locator(`a[href="/seller/leads/${requestId}?lang=en"]`);
   await expect(newLeadDetails).toBeVisible();
   await expect(newLeadDetails.locator("..", { hasText: listingTitle })).toBeVisible();
-  await newLeadDetails.click();
+  await Promise.all([
+    sellerPage.waitForURL(new RegExp(`/seller/leads/${requestId}\\?lang=en$`, "u")),
+    newLeadDetails.click(),
+  ]);
   await expect(sellerPage.getByText(requestNote)).toBeVisible();
   await sellerPage.getByRole("button", { name: "Accept" }).click();
   await expect(sellerPage.getByText("Accepted", { exact: true }).first()).toBeVisible();

@@ -458,7 +458,12 @@ describe("marketplace interactions API", () => {
         .set("idempotency-key", randomUUID())
         .send({ body: "A private demonstration lead message" })
         .expect(201);
-      const firstBoundary = new Date(Date.UTC(2200, 0, 1) + randomInt(1, 1_000_000_000));
+      const latestExisting = await prisma.conversation.aggregate({
+        _max: { lastActivityAt: true },
+      });
+      const firstBoundary = new Date(
+        (latestExisting._max.lastActivityAt?.getTime() ?? Date.now()) + 1,
+      );
       const secondBoundary = new Date(firstBoundary.getTime() + 1);
       await prisma.conversation.update({
         where: { id: first.body.conversationId as string },
